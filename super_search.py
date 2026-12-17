@@ -11,7 +11,7 @@ import sqlite3
 import sys
 from urllib.parse import quote
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 SCHEMA = 2
 
 

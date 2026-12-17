@@ -324,9 +324,10 @@ class SearchWindow(Gtk.ApplicationWindow):
         self.start_query()
 
     def complete(self, text):
+        self.entry.grab_focus()
         self.entry.set_text(text)
         self.entry.set_position(-1)
-        self.entry.grab_focus()
+        self.entry.select_region(-1, -1)
 
     def activate_selected(self):
         selected = self.selected()

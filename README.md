@@ -8,12 +8,12 @@ Optional auto-refresh exits after each scan, with no resident watcher.
 
 ## Install the desktop app
 
-Download `super-search_0.3.0_amd64.deb` from
-[the release page](https://github.com/Anshul261/super_search/releases/tag/v0.3.0).
+Download `super-search_0.3.1_amd64.deb` from
+[the release page](https://github.com/Anshul261/super_search/releases/tag/v0.3.1).
 The package targets Ubuntu 22.04+ and Debian 12+ on x86-64.
 
 ```sh
-sudo apt install ./super-search_0.3.0_amd64.deb
+sudo apt install ./super-search_0.3.1_amd64.deb
 ```
 
 Open **Super Search** from the applications menu, or run `ssearch app`.

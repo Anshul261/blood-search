@@ -104,6 +104,8 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(window.selected().token, "/path")
         window.key_pressed(window, SimpleNamespace(keyval=Gdk.KEY_Tab, state=0))
         self.assertEqual(window.entry.get_text(), "/path ")
+        self.assertFalse(window.entry.get_selection_bounds(),
+                         "Typing after completion must append to the command, not replace it.")
         window.entry.set_text("/name invoice")
         self.wait_for(lambda: len(window.rows) == 1 and not window.command_mode)
         self.assertEqual(window.rows[0][0], "invoice.txt")
