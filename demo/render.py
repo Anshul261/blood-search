@@ -13,24 +13,25 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "dist/demo"
+OUTPUT = ROOT / "dist/demo-v3"
 FPS = 30
 BG = (10, 10, 10)
 INK = (242, 242, 242)
 MUTED = (166, 166, 166)
 RED = (211, 47, 47)
 RED_TEXT = (255, 112, 118)
-REVISION = "v2"
+REVISION = "v3"
 
 # Source intervals remain at 1x. Only pauses between demonstrations are trimmed.
 SCENES = [
     ("intro", 5.0, None, "", ""),
     ("invoice", 4.5, 0.8, "Find the invoice.", "Search across your folders. Copy the path."),
     ("commands", 5.1, 5.5, "Stay on the keyboard.", "Type / for commands. Tab completes."),
-    ("path", 4.0, 11.0, "Narrow the search.", "/path searches the full file location."),
+    ("live", 4.0, 11.0, "Search live with Blood.", "/live delegates filename matching to bfd."),
     ("auto", 5.6, 15.2, "Keep the index fresh.", "Scheduled refresh. No resident watcher."),
     ("refresh", 6.1, 21.0, "New file. Ready to find.", "Run /refresh, then find the new file."),
-    ("benchmark", 5.3, None, "", ""),
+    ("benchmark", 6.5, None, "", ""),
+    ("comparison", 7.0, None, "", ""),
     ("outro", 5.0, None, "", ""),
 ]
 DURATION = sum(scene[1] for scene in SCENES)
@@ -228,16 +229,16 @@ def camera(name, time, portrait):
         roi = (20, 120, 820, 710)
         if name == "commands":
             roi = (20, 120, 900, 780)
-        if name == "path":
+        if name == "live":
             roi = (20, 120, 860, 520)
     else:
         roi = (20, 120, 1100, 550)
         if name == "commands":
             roi = (20, 120, 1120, 500)
-        if name == "path":
+        if name == "live":
             roi = (20, 120, 1100, 500)
     if name == "auto":
-        target = (340, 0, 850, 615) if portrait else (330, 260, 860, 330)
+        target = (450, 0, 760, 615) if portrait else (440, 260, 780, 330)
         progress = ease((time - 2.6) / .75)
         roi = tuple(a + (b-a)*progress for a, b in zip(roi, target))
     x, y, w, h = roi
@@ -270,7 +271,7 @@ def app_scene(image, scene, local_time, footage, portrait):
     if opacity < .999:
         crop = Image.blend(Image.new("RGB", size, BG), crop, opacity)
     image.paste(crop, (px, py))
-    text(image, "Linux / WSL2 · Generated demo files · 1× playback",
+    text(image, "Native Linux / WSL2 · Demo files · 1× playback",
          margin, height - 82, 23 if portrait else 26, MUTED)
 
 
@@ -326,27 +327,70 @@ def benchmark(image, time, metrics, portrait):
     blood_edges(image, time, portrait)
     header(image, width, portrait)
     margin = 64 if portrait else 120
-    text(image, "100,000 demo files.", margin, 178 if portrait else 148,
+    native = metrics["indexed"]["results"]["native"]["median_ms"]
+    previous = metrics["indexed"]["results"]["python"]["median_ms"]
+    ratio = previous/native
+    text(image, "Indexed lookup.", margin, 178 if portrait else 148,
          64 if portrait else 72, weight=500)
-    number = f'{metrics["warm_cli_median_ms"]:.1f}'
+    number = f'{native:.2f}'
     y = 390 if portrait else 310
     text(image, number, margin, y + (1-ease(time/.4))*24, 190 if portrait else 210,
          color=RED_TEXT, weight=450)
     number_width = font(190 if portrait else 210, 450).getlength(number)
     text(image, "ms", margin + number_width + 20, y + 115, 54, MUTED)
-    text(image, "Median warm CLI search", margin, y + 265, 39 if portrait else 44)
-    text(image, "21 runs, including Python startup.", margin, y + 338, 28 if portrait else 32, MUTED)
+    text(image, "Median native CLI search", margin, y + 265, 39 if portrait else 44)
+    text(image, f"{ratio:.1f}× faster than the Python version", margin, y + 338,
+         31 if portrait else 35, INK)
+    text(image, f"{previous:.2f} ms → {native:.2f} ms", margin, y + 410,
+         34 if portrait else 39, RED_TEXT)
     if portrait:
-        text(image, f'{metrics["index_mib"]:.1f} MiB filename index', margin,
-             y + 420, 34, MUTED)
+        text(image, "41 runs · Same index · Identical results", margin,
+             y + 495, 27, MUTED)
     else:
-        text(image, f'{metrics["index_mib"]:.1f}', 1220, y + 50, 110, weight=450)
-        text(image, "MiB", 1540, y + 106, 47, MUTED)
-        text(image, "Filename index", 1220, y + 215, 36, MUTED)
-    text(image, "Measured on Linux / WSL2 using generated filenames.",
+        text(image, f"{ratio:.1f}×", 1190, y + 50, 110, weight=450)
+        text(image, "Lower CLI latency", 1190, y + 215, 36, MUTED)
+    text(image, "100,000 generated files · 41 warm launches · Same SQLite index",
          margin, height - 130, 24 if portrait else 28, MUTED)
-    text(image, "Your files and hardware will affect the result.",
+    text(image, "Includes process startup. Linux / WSL2. Hardware and files affect results.",
          margin, height - 92, 24 if portrait else 28, MUTED)
+
+
+def comparison(image, time, metrics, portrait):
+    width, height = image.size
+    blood_edges(image, time, portrait)
+    header(image, width, portrait)
+    data = metrics["live"]
+    values = [
+        ("Blood Search live", data["results"]["blood_search_live"]["median_ms"], RED),
+        ("fd 10.5.2", data["results"]["fd"]["median_ms"], (123, 123, 123)),
+        ("GNU find 4.9.0", data["results"]["gnu_find"]["median_ms"], (88, 88, 88)),
+    ]
+    margin = 64 if portrait else 96
+    y = 158 if portrait else 132
+    title = f'{data["speedup_vs_fd"]:.1f}× faster live search.'
+    y = paragraph(image, title, margin, y, 61 if portrait else 70, width-2*margin, weight=500)
+    paragraph(image, "Versus fd. Same files. No filename index.", margin, y+20,
+              29 if portrait else 33, width-2*margin, MUTED)
+    max_ms = math.ceil(max(value for _, value, _ in values)/10)*10
+    top = 440 if portrait else 355
+    pitch = 190 if portrait else 155
+    plot_width = width-2*margin
+    for index, (name, value, color) in enumerate(values):
+        row_y = top+index*pitch
+        text(image, name, margin, row_y, 33 if portrait else 36, weight=500)
+        text(image, f"{value:.2f} ms", width-margin, row_y, 33 if portrait else 36,
+             INK, anchor="ra")
+        bar_width = plot_width*value/max_ms
+        ImageDraw.Draw(image).rectangle((margin, row_y+66, margin+bar_width, row_y+106), fill=color)
+    axis_y = top+2*pitch+126
+    text(image, "0", margin, axis_y, 23, MUTED)
+    text(image, f"{max_ms} ms", width-margin, axis_y, 23, MUTED, anchor="ra")
+    text(image, f'Also {data["speedup_vs_find"]:.2f}× faster than GNU find on this fixture.',
+         margin, height-193, 28 if portrait else 30, INK)
+    text(image, "100,000 generated files · Warm live scans · 41 alternating runs",
+         margin, height-124, 23 if portrait else 27, MUTED)
+    text(image, "Same 3 matching paths verified every run. Includes process startup.",
+         margin, height-84, 23 if portrait else 27, MUTED)
 
 
 def outro(image, time, portrait):
@@ -438,6 +482,8 @@ def draw_frame(time, shape, footage, metrics, rain_dir=None):
         intro(image, local, portrait, rain)
     elif scene[0] == "benchmark":
         benchmark(image, local, metrics, portrait)
+    elif scene[0] == "comparison":
+        comparison(image, local, metrics, portrait)
     elif scene[0] == "outro":
         outro(image, local, portrait)
     else:
@@ -446,10 +492,13 @@ def draw_frame(time, shape, footage, metrics, rain_dir=None):
 
 
 def render(shape, output, stills=False, rain_dir=None):
-    metrics = json.loads((output / "measurements.json").read_text())
+    metrics = {
+        "indexed": json.loads((ROOT / "docs/native-measurements.json").read_text()),
+        "live": json.loads((ROOT / "docs/live-comparison.json").read_text()),
+    }
     footage = Footage(output / "raw-app.mp4")
     if stills:
-        times = [.4, 2.8, 7.2, 10.8, 13.2, 17.1, 22.6, 28.8, 32.6, 37.6]
+        times = [.4, 2.8, 7.2, 10.8, 17.1, 22.6, 28.8, 32.6, 39.5, 46]
         thumbs = []
         for time in times:
             frame = draw_frame(time, shape, footage, metrics, rain_dir)
@@ -483,7 +532,7 @@ def render(shape, output, stills=False, rain_dir=None):
         "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2",
         "-t", str(DURATION), "-movflags", "+faststart",
         "-metadata", "title=Blood Search | Real local file search",
-        "-metadata", "comment=Generated 100k-file corpus. App clips at 1x. Original synthesized score.",
+        "-metadata", "comment=Native v0.5 app at 1x. Separate indexed and live-scan benchmarks. Generated 100k-file corpus.",
         str(target),
     ], stdin=subprocess.PIPE, stdout=log, stderr=log)
     try:

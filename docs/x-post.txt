@@ -1,7 +1,7 @@
-Built Blood Search with @opencode, using Blood's bfd + bgrep from @anomalyco.
+Blood Search is native Linux, built with @opencode and Blood's bfd + bgrep from @anomalyco.
 
-Local file search, slash commands and auto-refresh.
+100k-file warm tests: 1.26 ms indexed lookup; 2.50x lower live-search latency than fd.
 
-Real-time demo with 100k generated files.
+Same results verified across 41 runs. Open source:
 
 https://github.com/Anshul261/super_search

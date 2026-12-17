@@ -140,6 +140,12 @@ against the **same SQLite file**, checks byte-identical results, and includes
 process startup. It also verifies both indexers produce the same fingerprint.
 See [recorded measurements](docs/native-measurements.json).
 
+The separate live-scan test returned the same three paths across 41 warm runs:
+Blood Search `live` **10.47 ms**, fd 10.5.2 **26.20 ms**, GNU find 4.9.0 **25.83 ms**.
+That is **2.50× lower latency than fd** and **2.47× lower than GNU find** on this
+fixture. No filename index was used in that comparison.
+[Commands, versions and raw samples](docs/live-comparison.json).
+
 Tests cover hidden and ignored files, Unicode and malformed UTF-8 paths, overlapping
 roots, symlinks, literal patterns, index migration, interrupted/failed scans and
 native GUI behavior. The native timer was also exercised through a real systemd
@@ -147,14 +153,15 @@ user session, including migration from an existing Python timer.
 
 ## Demo
 
-[![Watch the Blood Search demo](docs/demo-poster-v2.png)](https://github.com/Anshul261/super_search/releases/download/v0.4.0/blood-search-demo-landscape-v2.mp4)
+[![Watch the native Blood Search demo](docs/demo-poster-v3.png)](https://github.com/Anshul261/super_search/releases/download/v0.5.0/blood-search-demo-landscape-v3.mp4)
 
-[X feed video](https://github.com/Anshul261/super_search/releases/download/v0.4.0/blood-search-demo-portrait-v2.mp4)
-· [Landscape video](https://github.com/Anshul261/super_search/releases/download/v0.4.0/blood-search-demo-landscape-v2.mp4)
+[X feed video](https://github.com/Anshul261/super_search/releases/download/v0.5.0/blood-search-demo-portrait-v3.mp4)
+· [Landscape video](https://github.com/Anshul261/super_search/releases/download/v0.5.0/blood-search-demo-landscape-v3.mp4)
 
-This video records the **v0.4 Python implementation** under WSL2. Its 20.2 ms result
-is historical and is not presented as the native v0.5 benchmark.
-The red-lit blood-rain opening and production sources are in [`demo/`](demo/).
+This video records the **compiled native v0.5 application** under WSL2. Indexed
+lookup and live filesystem comparisons are presented separately, with test
+conditions shown. The red-lit blood-rain opening and production sources are in
+[`demo/`](demo/). [Recording and benchmark methods](docs/demo.md).
 
 ## Build from source
 
@@ -181,7 +188,7 @@ and video production. The reference implementation is kept under
 - [Command reference](docs/commands.md)
 - [Architecture and index format](docs/architecture.md)
 - [Development, tests and packaging](docs/development.md)
-- [Historical video and its measurements](docs/demo.md)
+- [Native demo and comparison methods](docs/demo.md)
 - [Windows UI-only prototype](windows-preview/README.md)
 
 The supported application target is Linux. The separate Windows WPF prototype
