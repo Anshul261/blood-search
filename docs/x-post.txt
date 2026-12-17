@@ -1,0 +1,7 @@
+Built Blood Search with @opencode, using Blood's bfd + bgrep from @anomalyco.
+
+Local file search, slash commands and auto-refresh.
+
+Real-time demo with 100k generated files.
+
+https://github.com/Anshul261/super_search

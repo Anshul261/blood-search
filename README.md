@@ -6,6 +6,48 @@ A native Linux desktop app and CLI with a compact SQLite filename index.
 No server, account, API key or telemetry. Searches have no API cost.
 Optional auto-refresh exits after each scan, with no resident watcher.
 
+## Watch the demo
+
+[![Watch the Blood Search demo](docs/demo-poster.png)](https://github.com/Anshul261/super_search/releases/download/v0.4.0/blood-search-demo-landscape.mp4)
+
+[Watch the landscape demo](https://github.com/Anshul261/super_search/releases/download/v0.4.0/blood-search-demo-landscape.mp4)
+· [Download the X feed version](https://github.com/Anshul261/super_search/releases/download/v0.4.0/blood-search-demo-portrait.mp4)
+
+The demo records the working Linux app under WSL2 against 100,000 generated files.
+App footage plays at 1×. The measured median warm CLI lookup was **20.2 ms** over
+21 runs, including Python startup. The filename index occupied **16.0 MiB**.
+These are measurements from this fixture, not guarantees for every filesystem.
+[Measurement details and recording instructions](docs/demo.md).
+
+## Built around Blood
+
+- **Blood's `bfd`** discovers files, including hidden and ignored paths.
+- **Blood's `bgrep`** searches current file contents through the CLI.
+- **SQLite** handles indexed filename and path lookup.
+- **Python and GTK** provide the CLI and desktop launcher.
+
+Blood tools are made by [Anomaly](https://anoma.ly). Blood Search was built with
+[OpenCode](https://opencode.ai). The app is written in Python; using the Blood
+compiler is not required.
+
+## Documentation
+
+- [Complete command reference](docs/commands.md)
+- [Architecture and index format](docs/architecture.md)
+- [Development, testing and packaging](docs/development.md)
+- [Demo production, measurements and X post](docs/demo.md)
+- [Windows UI prototype](windows-preview/README.md)
+
+## Platform status
+
+The functional desktop app and CLI target Linux. The downloadable `.deb` targets
+Ubuntu 22.04+ and Debian 12+ on x86-64. The demo was recorded on Linux under WSL2.
+
+There is also a native Windows WPF **UI-only prototype**, rendered on a Windows
+host. It uses sample data. Real indexing, native Blood invocation, file locking
+and Task Scheduler integration have not been connected to that prototype.
+See [Windows preview instructions](windows-preview/README.md).
+
 ## Install the desktop app
 
 Download `blood-search_0.4.0_amd64.deb` from
@@ -17,6 +59,8 @@ sudo apt install ./blood-search_0.4.0_amd64.deb
 ```
 
 Open **Blood Search** from the applications menu, or run `blood-search app`.
+On first launch, choose directories with `/folders` or **Settings → Choose folders**,
+then type a filename.
 The app opens as a centered, floating Spotlight-style launcher. Type to search,
 use the arrow keys to select, and press Enter to open a file. Shift+Enter opens its
 folder, Ctrl+Shift+C copies its path, Ctrl+L focuses search, and Escape closes the
@@ -42,8 +86,8 @@ to search a path that starts with `/`, instead of entering a command.
 check time. The footer shows the real index size. Search results load in batches
 of 300, with a **Load more** button.
 
-To launch from anywhere, bind `ssearch app` to a shortcut in your desktop's
-Keyboard Shortcuts settings. The packaged command is `/usr/bin/ssearch app`.
+To launch from anywhere, bind `blood-search app` to a shortcut in your desktop's
+Keyboard Shortcuts settings. The packaged command is `/usr/bin/blood-search app`.
 The app does not register a global shortcut automatically.
 
 ### Screenshots
@@ -57,6 +101,10 @@ The download bundles both Blood tools. Python, GTK 3 and SQLite are system
 dependencies installed by `apt` if needed. There is no bundled browser or Python
 runtime. Desktop search covers filenames and paths; content search is available
 through `ssearch text`.
+
+`blood-search` and `ssearch` run the same CLI. The shorter alias and the existing
+cache paths remain compatible with releases published under the name Super Search.
+Installing the `blood-search` Debian package replaces the older `super-search` package.
 
 ## Install from source
 
@@ -78,15 +126,18 @@ git clone https://github.com/Anshul261/super_search.git
 cd super_search
 sh install.sh
 export PATH="$HOME/.local/bin:$PATH"
-ssearch doctor
+blood-search doctor
 ```
 
 The installer puts the application in `~/.local/lib/super-search` and links
-`~/.local/bin/ssearch` to it. Use `PREFIX=/your/prefix` to choose another location.
+`~/.local/bin/blood-search` and `~/.local/bin/ssearch` to it.
+Use `PREFIX=/your/prefix` to choose another location.
 You can also run `python3 super_search.py` directly. The CLI first looks for
 bundled Blood tools, then on `PATH`, then in `~/.local/bin`.
 
 ## Use
+
+The examples use the shorter `ssearch` alias. `blood-search` accepts the same arguments.
 
 ```sh
 # Index any directories you can read, including mounted drives.
@@ -250,6 +301,33 @@ The app requires no network connection after installation.
 Blood's MIT license and Geist's SIL Open Font License are included in the package.
 The bundled font comes from [Google Fonts' Geist source](https://github.com/google/fonts/tree/main/ofl/geist).
 See [Blood](https://github.com/anomalyco/blood) for tool and platform limits.
+
+## Troubleshooting
+
+- **No index yet:** run `blood-search index ~/Documents`, or choose folders in Settings.
+- **Desktop dependencies missing:** install `python3-gi` and `gir1.2-gtk-3.0`.
+  On Debian/Ubuntu, use the system Python so it can load those packages.
+- **Missing bfd or bgrep:** run `blood-search doctor`. A source installation needs
+  the upstream tools; the `.deb` bundles them.
+- **Stale results:** run `/refresh` or `blood-search index`. Content search reads
+  files directly, but filenames come from the latest snapshot.
+- **Auto-refresh unavailable:** it requires a running systemd user session.
+  Check `systemctl --user is-system-running`.
+- **Scan warnings:** inspect `blood-search status` and the scanner's stderr.
+  Unreadable entries can result in a partial snapshot.
+
+## Uninstall
+
+If auto-refresh is enabled, disable each index's scheduled refresh first:
+
+```sh
+blood-search auto-refresh disable
+sudo apt remove blood-search
+```
+
+For a source installation, remove the installed `blood-search` and `ssearch`
+symlinks and `~/.local/lib/super-search`. Cached indexes remain local until you
+delete them. For custom indexes, pass their `--db` location when disabling timers.
 
 ## License
 
