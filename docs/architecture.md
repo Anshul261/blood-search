@@ -1,7 +1,8 @@
 # Architecture
 
-Blood Search is a local Python application. It uses Blood's native executables for
-filesystem discovery and text search, and SQLite for repeated filename queries.
+Blood Search is a compiled C++/GTK application with no Python runtime. It uses
+Blood's native executables for filesystem discovery, live filename matching and
+content search, and SQLite for repeated indexed filename queries.
 There is no network service or model in the query path.
 
 ```mermaid
@@ -13,6 +14,7 @@ flowchart LR
     SQLite --> GTK[GTK launcher]
     Disk --> BGREP[Blood bgrep]
     BGREP --> Text[Live CLI content search]
+    BFD --> Live[Live filename matches]
     Timer[systemd user timer] --> BFD
 ```
 
@@ -20,13 +22,14 @@ flowchart LR
 
 | File | Responsibility |
 | --- | --- |
-| [`super_search.py`](../super_search.py) | CLI, discovery, index creation and filename lookup |
-| [`commands.py`](../commands.py) | Slash-command definitions and pure input parsing |
-| [`desktop.py`](../desktop.py) | Native GTK launcher, query workers and keyboard actions |
-| [`refresh.py`](../refresh.py) | Per-user systemd units and schedule control |
+| [`native/core.cpp`](../native/core.cpp) | Blood process control, SQLite index, Unicode paths and scheduling |
+| [`native/options.cpp`](../native/options.cpp) | CLI parsing |
+| [`native/cli.cpp`](../native/cli.cpp) | Small compiled CLI; does not load GTK |
+| [`native/gui.cpp`](../native/gui.cpp) | Compiled GTK launcher, slash commands and asynchronous jobs |
 | [`packaging/build_deb.py`](../packaging/build_deb.py) | Checksum-verified Blood downloads and Debian packaging |
 | [`demo/`](../demo/) | Generated corpus, real UI recording and video editing |
 | [`windows-preview/`](../windows-preview/) | Separate WPF UI prototype with sample data |
+| [`reference/python/`](../reference/python/) | Unshipped reference for differential tests and historical demos |
 
 ## Index format
 
@@ -37,6 +40,8 @@ The current SQLite `user_version` is `2`.
   and `columnsize=0`.
 - `metadata` stores one JSON record containing roots, scan options, file count,
   timestamps, a fingerprint and the scan-warning flag.
+- Native-built indexes add an optional `path_grams` table with term frequencies.
+  It cost 20 KiB in the 100,000-file benchmark. Older readers ignore this table.
 
 The index stores filenames and paths, not file contents or embeddings. Original
 bytes are preserved in the path table. Searchable text decodes UTF-8 with replacement
@@ -58,6 +63,10 @@ trigram variety.
 7. Otherwise create the path table and trigram index, optimize, vacuum, commit,
    fsync the staging file and atomically replace the old database.
 
+The native writer also records term frequencies from FTS5's vocabulary. An unchanged
+legacy index receives this auxiliary cache during its next native refresh, without
+rebuilding its existing path index.
+
 Temporary scan storage uses disk-backed SQLite storage to bound memory use.
 Refresh does not hash file contents or examine modification times. Editing a file
 without changing its path therefore does not rebuild the filename index.
@@ -76,18 +85,22 @@ For a query of at least three characters, lookup forms quoted three-character
 tokens and joins the FTS candidate row IDs to `files`. Long queries sample at most
 16 distinct trigrams to bound query complexity.
 
+If term frequencies are available, the native query uses one or two of the rarest
+sampled trigrams. This avoids intersecting many ubiquitous prefixes. Frequencies
+choose candidates only; they cannot change the full-substring verification.
+
 Each candidate is checked against the complete case-folded query. This final
 substring check removes false positives caused by tokens appearing separately.
 Shorter queries scan the path table.
 
 Directory and basename filters inspect original paths. Results are streamed and
-not ranked semantically. The GUI applies a 120 ms debounce, cancels obsolete
+not ranked semantically. The GUI applies a 35 ms debounce, cancels obsolete
 queries and fetches results in batches of 300.
 
 ## Desktop lifecycle
 
 GTK work runs on the main thread. SQLite queries and blocking operations run in
-workers, with results delivered through `GLib.idle_add`. Cancellation interrupts
+GLib GTask workers, with completion on the main context. Cancellation interrupts
 obsolete SQLite queries. A new input clears old results so Enter cannot open a
 stale match.
 
@@ -95,12 +108,13 @@ The app uses a per-index application ID. Another launch for the same database
 activates the existing window. Closing the launcher stops its UI process and
 terminates an indexer started by that window. Scheduled refresh is independent.
 
-The desktop's displayed query duration covers SQLite lookup and result collection.
-It excludes the typing debounce and GTK paint time.
+The displayed duration covers execution and result collection. Indexed mode uses
+SQLite; live mode includes the Blood subprocess. It excludes the typing debounce
+and GTK paint time.
 
 ## Text search
 
-The CLI replaces itself with `bgrep` using an argument list, without a shell.
+The compiled CLI replaces itself with `bgrep` using an argument list, without a shell.
 It supplies literal, case-insensitive search by default and streams native output.
 The filename snapshot does not constrain `text` roots.
 
@@ -115,6 +129,10 @@ after a scan ends. No Blood Search watcher stays resident between scans.
 
 The user session controls lifetime. The application does not enable lingering or
 modify system-wide services.
+
+Enabled legacy Python timer units are detected and rewritten with the native
+executable while preserving their interval. The index format and unit identity
+remain compatible with earlier releases.
 
 ## Portability
 

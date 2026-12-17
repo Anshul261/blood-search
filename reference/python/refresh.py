@@ -1,4 +1,4 @@
-"""Per-user scheduled refreshes. No process stays resident between scans."""
+"""Python reference for per-user scheduled refreshes."""
 
 import hashlib
 import json

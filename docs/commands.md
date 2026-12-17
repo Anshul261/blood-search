@@ -1,7 +1,7 @@
 # Command reference
 
 `blood-search` is the product command. `ssearch` is an equivalent shorter alias.
-The source entry point is `python3 super_search.py`.
+The source build produces `build/native/blood-search` and `blood-search-ui`.
 
 ## Global options
 
@@ -44,6 +44,7 @@ in the desktop environment's keyboard settings after installing the package.
 | `invoice` | Case-insensitive literal substring search across indexed paths |
 | `/name invoice` | Match the filename only |
 | `/path archive/invoice` | Match the full path |
+| `/live invoice` | Search saved roots directly with Blood bfd |
 | `/refresh` | Rebuild or check the saved index |
 | `/folders` | Select new roots and index them |
 | `/auto on` | Enable a five-minute refresh timer |
@@ -55,7 +56,7 @@ Typing an action does not run it. Enter runs the selected action. Unknown comman
 and extra arguments to actions are rejected. Commands are not shell expressions.
 
 The desktop loads 300 matches at a time. **Load more** extends the result list.
-Search starts after a 120 ms typing debounce. The small time printed beside
+Search starts after a 35 ms typing debounce. The small time printed beside
 matches measures query execution, not total keypress-to-display latency.
 
 ## `index`
@@ -139,6 +140,24 @@ Text search includes hidden and ignored files and disables bgrep configuration
 files for predictable CLI behavior. PDF, Office and image extraction is not included.
 Binary-as-text output can contain arbitrary bytes.
 
+## `live`
+
+```sh
+blood-search live invoice ~/Documents ~/Downloads
+blood-search live invoice ~/Documents --name --limit 20 --json
+blood-search live 'report.*2026' ~/Documents --regex
+```
+
+Blood's bfd performs both discovery and filename matching, without a SQLite lookup.
+No roots means the current directory. The desktop `/live` command uses the roots,
+symlink setting and exclusions saved in its index configuration.
+
+Options are `--name`, `--regex`, `--case-sensitive`, `--follow`, `--exclude`,
+`--threads`, `--limit`, `--null` and `--json`. Matching is literal by default.
+Case-insensitive live matching follows bfd's documented ASCII-only folding;
+indexed `find` retains full Unicode case folding. Hidden and ignored files are
+included, and duplicate paths from overlapping roots are removed.
+
 ## `auto-refresh`
 
 ```sh
@@ -168,11 +187,11 @@ blood-search doctor
 scanner warnings, database size, bytes per path and schema version.
 `--breakdown` adds SQLite page usage by table when `dbstat` is available.
 
-`doctor` checks Python, SQLite FTS5/trigram support, bfd and bgrep. It does not check
+`doctor` checks SQLite FTS5/trigram and JSON support, bfd and bgrep. It does not check
 GTK availability or the systemd user session.
 
 ## Exit codes
 
-`find` and `text` use `0` for matches, `1` for no matches and `2` for errors.
+`find`, `live` and `text` use `0` for matches, `1` for no matches and `2` for errors.
 Other CLI operations use `0` for success and `2` for errors. A keyboard interrupt
 exits with `130`. Piped output follows POSIX SIGPIPE behavior.

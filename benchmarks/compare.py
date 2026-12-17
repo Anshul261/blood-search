@@ -71,7 +71,7 @@ def main():
             "baseline_commit": BASELINE,
             "runs": args.runs,
             "baseline": measure(old, base / "old.sqlite3", root, query, args.runs),
-            "current": measure(ROOT / "super_search.py", base / "new.sqlite3", root, query, args.runs),
+            "current": measure(ROOT / "reference/python/super_search.py", base / "new.sqlite3", root, query, args.runs),
         }
         results["index_reduction_percent"] = round(
             100 * (1 - results["current"]["index_bytes"] / results["baseline"]["index_bytes"]), 2

@@ -1,5 +1,8 @@
 # Demo production
 
+This reproduces the historical v0.4 Python demo. Its performance card does not
+represent the newer native build.
+
 See [the complete recording guide](../docs/demo.md).
 
 The production has three parts:

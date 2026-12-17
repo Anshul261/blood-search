@@ -9,14 +9,19 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    env:
+      CXX: g++-11
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install desktop test dependencies
-        run: sudo apt-get update && sudo apt-get install -y python3-gi gir1.2-gtk-3.0 xvfb
+      - name: Install native build and test dependencies
+        run: sudo apt-get update && sudo apt-get install -y g++-11 make pkg-config libgtk-3-dev libsqlite3-dev libfontconfig1-dev python3-gi gir1.2-gtk-3.0 xvfb
       - name: Install Blood tools
         env:
           BFD_VERSION: "0.1.2"
@@ -26,8 +31,10 @@ jobs:
           sh "$RUNNER_TEMP/install-bfd.sh"
           curl --proto '=https' --tlsv1.2 -fsSL https://blood-lang.org/install-bgrep.sh -o "$RUNNER_TEMP/install-bgrep.sh"
           sh "$RUNNER_TEMP/install-bgrep.sh"
+      - name: Build native application
+        run: make -C native -j2
       - name: Check dependencies
-        run: /usr/bin/python3 super_search.py doctor
+        run: build/native/blood-search doctor
       - name: Test
         run: xvfb-run -a /usr/bin/python3 -m unittest discover -s tests -v
       - name: Check installer
@@ -38,5 +45,5 @@ jobs:
         run: /usr/bin/python3 packaging/build_deb.py
       - uses: actions/upload-artifact@v4
         with:
-          name: blood-search-linux-amd64
+          name: blood-search-linux-amd64-${{ matrix.os }}
           path: dist/*.deb*

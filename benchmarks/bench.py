@@ -13,7 +13,7 @@ import sys
 import tempfile
 import time
 
-SCRIPT = Path(__file__).resolve().parents[1] / "super_search.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "reference/python/super_search.py"
 
 
 def main():

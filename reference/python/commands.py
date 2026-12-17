@@ -1,4 +1,4 @@
-"""Slash-command definitions and parsing, independent of the desktop toolkit."""
+"""Python reference slash-command definitions and parsing."""
 
 from dataclasses import dataclass
 

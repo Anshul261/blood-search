@@ -13,7 +13,7 @@ import time
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "reference/python"))
 import super_search
 import refresh
 
@@ -47,7 +47,7 @@ def prepare(base, output):
         folder.mkdir(parents=True, exist_ok=True)
         (folder / f"document-{i:08d}.txt").touch()
     database = base / "index.sqlite3"
-    command = [sys.executable, str(ROOT / "super_search.py"), "--db", str(database)]
+    command = [sys.executable, str(ROOT / "reference/python/super_search.py"), "--db", str(database)]
     subprocess.run([*command, "index", str(root)], check=True, capture_output=True)
     info = super_search.index_info(database, breakdown=True)
     if info["files"] != 100000:

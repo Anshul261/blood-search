@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "reference/python"))
 import super_search as app
 
 SCRIPT = Path(app.__file__)
@@ -187,7 +187,8 @@ class SearchTests(unittest.TestCase):
         self.assertIn(b"No path changes", output)
         self.assertEqual(self.db.stat().st_ino, inode)
         self.assertEqual(after["built_at"], before["built_at"])
-        self.assertGreater(after["checked_at"], before["checked_at"])
+        # NTP and WSL synchronization can move the wall clock backwards.
+        self.assertNotEqual(after["checked_at"], before["checked_at"])
         self.assertEqual(after["bytes_per_path"], after["bytes"])
         self.assertNotIn("sqlite_autoindex_files_1", after["storage_bytes"])
         self.assertNotIn("paths_docsize", after["storage_bytes"])

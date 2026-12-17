@@ -8,13 +8,11 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-from super_search import VERSION
+VERSION = (ROOT / "VERSION").read_text().strip()
 
 TOOLS = {"bfd": "0.1.2", "bgrep": "0.1.7"}
 
@@ -52,17 +50,16 @@ def bundle_tool(name, version, destination):
 
 
 def build(output):
+    subprocess.run(["make", "-C", str(ROOT / "native"), "-j2"], check=True)
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="super-search-deb-") as temporary:
         package = Path(temporary) / "package"
         app = package / "usr/lib/super-search"
         assets = app / "assets"
         assets.mkdir(parents=True)
-        for name in ("super_search.py", "refresh.py", "desktop.py", "commands.py"):
-            shutil.copy2(ROOT / name, app / name)
-        entry = app / "super_search.py"
-        entry.write_text(entry.read_text().replace("#!/usr/bin/env python3", "#!/usr/bin/python3", 1))
-        entry.chmod(0o755)
+        for name in ("blood-search", "blood-search-ui"):
+            shutil.copy2(ROOT / "build/native" / name, app / name)
+            (app / name).chmod(0o755)
         for name in ("desktop.css", "Geist.ttf", "Geist-OFL.txt"):
             shutil.copy2(ROOT / "assets" / name, assets / name)
         binaries = app / "bin"
@@ -72,8 +69,8 @@ def build(output):
         (app / "blood-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
         commands = package / "usr/bin"
         commands.mkdir(parents=True)
-        (commands / "ssearch").symlink_to("../lib/super-search/super_search.py")
-        (commands / "blood-search").symlink_to("../lib/super-search/super_search.py")
+        (commands / "ssearch").symlink_to("../lib/super-search/blood-search")
+        (commands / "blood-search").symlink_to("../lib/super-search/blood-search")
         applications = package / "usr/share/applications"
         applications.mkdir(parents=True)
         shutil.copy2(ROOT / "packaging/super-search.desktop", applications / "blood-search.desktop")
@@ -92,12 +89,15 @@ def build(output):
             "Maintainer: Anshul Raj <Anshul261@users.noreply.github.com>\n"
             "Section: utils\nPriority: optional\n"
             f"Installed-Size: {(installed + 1023) // 1024}\n"
-            "Depends: python3 (>= 3.10), python3-gi, gir1.2-gtk-3.0, "
-            "libc6 (>= 2.34), libsqlite3-0 (>= 3.34)\n"
+            "Depends: libc6 (>= 2.34), libstdc++6 (>= 11), libgcc-s1, "
+            "libsqlite3-0 (>= 3.34), libfontconfig1, "
+            "libgtk-3-0 (>= 3.24) | libgtk-3-0t64 (>= 3.24), "
+            "libglib2.0-0 (>= 2.56) | libglib2.0-0t64 (>= 2.56)\n"
             "Recommends: systemd, dbus-user-session\n"
             "Homepage: https://github.com/Anshul261/super_search\n"
             "Description: Blood Search, local file search with a compact index\n"
-            " Native GTK desktop application and CLI using Blood's bfd and bgrep.\n"
+            " Compiled native GTK application and CLI using Blood's bfd and bgrep.\n"
+            " No Python runtime is required.\n"
             " Includes optional per-user scheduled refreshes. No cloud service.\n"
         )
         target = output / f"blood-search_{VERSION}_amd64.deb"

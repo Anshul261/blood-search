@@ -23,7 +23,7 @@ import refresh
 import super_search as search
 from commands import Command, matching_commands, parse_input
 
-ASSETS = Path(__file__).resolve().parent / "assets"
+ASSETS = Path(__file__).resolve().parents[2] / "assets"
 
 
 def load_style():

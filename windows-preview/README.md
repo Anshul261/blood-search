@@ -60,6 +60,6 @@ It does not capture other desktop windows.
 - Add real file/folder actions and a global-hotkey integration.
 - Build and test a Windows installer.
 
-Upstream Blood provides Windows x86-64 tools. The current Python/GTK production
+Upstream Blood provides Windows x86-64 tools. The current C++/GTK production
 implementation still uses POSIX-specific behavior. The X demo shows the functional
 Linux/WSL2 build, not this prototype.

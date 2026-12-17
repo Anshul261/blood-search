@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "reference/python"))
 import super_search
 from desktop import SearchWindow, load_style, Gtk, Gio, GLib, Gdk
 from commands import matching_commands, parse_input

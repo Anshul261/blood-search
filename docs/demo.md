@@ -1,8 +1,11 @@
 # Demo video and measurement notes
 
-The revised Blood Search demo is a 40.6-second product walkthrough. It uses recorded footage
+This historical **v0.4 Python** demo is a 40.6-second product walkthrough. It uses recorded footage
 of the actual GTK application running under WSL2. Its corpus is generated for the
 recording; it contains no personal files.
+
+The current v0.5 app is native. This video's 20.2 ms result is not its benchmark.
+Use [the native comparison](native-measurements.json) for current measurements.
 
 ## Downloads
 

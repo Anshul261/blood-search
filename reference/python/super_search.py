@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local filename search with SQLite; discovery and text search with Blood."""
+"""Python reference: SQLite filename search and Blood discovery/text search."""
 
 import argparse
 import contextlib
