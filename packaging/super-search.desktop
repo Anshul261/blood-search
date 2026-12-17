@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Super Search
+Comment=Search local files with a compact offline index
+Exec=/usr/bin/ssearch app
+Icon=system-search
+Terminal=false
+Categories=Utility;FileTools;
+Keywords=files;search;find;local;
+StartupNotify=true

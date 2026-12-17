@@ -11,3 +11,6 @@ __pycache__/
 *.tmp
 benchmark-results*.json
 .DS_Store
+dist/
+build/
+.taste-skill/

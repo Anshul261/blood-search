@@ -11,13 +11,16 @@ import sqlite3
 import sys
 from urllib.parse import quote
 
-VERSION = "0.1.0"
-SCHEMA = 1
+VERSION = "0.2.0"
+SCHEMA = 2
 
 
 def tool(name):
     import shutil
 
+    bundled = Path(__file__).resolve().parent / "bin" / name
+    if bundled.is_file() and os.access(bundled, os.X_OK):
+        return str(bundled)
     found = shutil.which(name)
     local = Path.home() / ".local" / "bin" / name
     if found:
@@ -34,15 +37,33 @@ def default_db():
     return cache / "super-search" / "index.sqlite3"
 
 
-def open_index(path):
+def open_index(path, allow_legacy=False):
     if not path.is_file():
         raise RuntimeError("No index yet. Run: ssearch index /path/to/files")
     db = sqlite3.connect(f"file:{quote(str(path))}?mode=ro", uri=True)
-    if db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA:
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version != SCHEMA and not (allow_legacy and version == 1):
         db.close()
         raise RuntimeError("Unsupported index version. Rebuild with: ssearch index ROOT")
     db.execute("PRAGMA cache_size=-4096")
     return db
+
+
+def index_info(path, breakdown=False):
+    with contextlib.closing(open_index(path)) as db:
+        info = metadata(db)
+        info["database"] = str(path)
+        info["bytes"] = path.stat().st_size
+        info["bytes_per_path"] = round(info["bytes"] / info["files"], 2) if info["files"] else 0
+        info["schema"] = SCHEMA
+        if breakdown:
+            try:
+                info["storage_bytes"] = dict(db.execute(
+                    "SELECT name, sum(pgsize) FROM dbstat GROUP BY name"
+                ))
+            except sqlite3.OperationalError:
+                info["storage_bytes"] = None
+        return info
 
 
 def metadata(db):
@@ -83,6 +104,7 @@ def index_lock(destination):
 
 def build_index(args):
     import datetime
+    import hashlib
     import shutil
     import subprocess
     import tempfile
@@ -90,12 +112,13 @@ def build_index(args):
 
     destination = args.db
     saved = {}
-    if not args.roots and destination.is_file():
-        with contextlib.closing(open_index(destination)) as db:
+    if destination.is_file():
+        with contextlib.closing(open_index(destination, allow_legacy=True)) as db:
             saved = metadata(db)
-    roots = roots_for_index(args.roots or saved.get("roots", []))
-    follow = saved.get("follow", False) if args.follow is None else args.follow
-    exclusions = saved.get("exclude", []) if args.exclude is None else args.exclude
+    settings = {} if args.roots else saved
+    roots = roots_for_index(args.roots or settings.get("roots", []))
+    follow = settings.get("follow", False) if args.follow is None else args.follow
+    exclusions = settings.get("exclude", []) if args.exclude is None else args.exclude
     if args.clear_excludes:
         exclusions = []
     command = [
@@ -122,12 +145,12 @@ def build_index(args):
                     PRAGMA temp_store=FILE;
                     CREATE TABLE files (
                         id INTEGER PRIMARY KEY,
-                        path BLOB NOT NULL UNIQUE,
-                        search_path TEXT NOT NULL
+                        path BLOB NOT NULL
                     );
+                    CREATE TEMP TABLE scanned (path BLOB PRIMARY KEY) WITHOUT ROWID;
                     CREATE TABLE metadata (value TEXT NOT NULL);
                     CREATE VIRTUAL TABLE paths USING fts5(
-                        search_path, content='files', content_rowid='id',
+                        search_path, content='', columnsize=0,
                         tokenize='trigram case_sensitive 1', detail=none
                     );
                 """)
@@ -138,15 +161,15 @@ def build_index(args):
                         try:
                             for raw in nul_records(process.stdout):
                                 if raw and raw not in own_files:
-                                    batch.append((raw, raw.decode("utf-8", "replace").casefold()))
+                                    batch.append((raw,))
                                 if len(batch) >= 4096:
                                     db.executemany(
-                                        "INSERT OR IGNORE INTO files(path, search_path) VALUES (?, ?)",
+                                        "INSERT OR IGNORE INTO scanned(path) VALUES (?)",
                                         batch,
                                     )
                                     batch.clear()
                             db.executemany(
-                                "INSERT OR IGNORE INTO files(path, search_path) VALUES (?, ?)", batch
+                                "INSERT OR IGNORE INTO scanned(path) VALUES (?)", batch
                             )
                             code = process.wait()
                         finally:
@@ -163,19 +186,44 @@ def build_index(args):
                     shutil.copyfileobj(errors, sys.stderr.buffer)
                 if code:
                     raise RuntimeError(f"bfd exited with {code}. Previous index kept.")
-                db.execute("INSERT INTO paths(paths) VALUES ('rebuild')")
-                count = db.execute("SELECT count(*) FROM files").fetchone()[0]
+                digest = hashlib.sha256()
+                count = 0
+                for (raw,) in db.execute("SELECT path FROM scanned ORDER BY path"):
+                    digest.update(len(raw).to_bytes(8, "big"))
+                    digest.update(raw)
+                    count += 1
+                fingerprint = digest.hexdigest()
+                now = datetime.datetime.now(datetime.timezone.utc).isoformat()
                 info = {
                     "roots": roots,
                     "files": count,
-                    "built_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                    "built_at": now,
+                    "checked_at": now,
+                    "fingerprint": fingerprint,
                     "follow": follow,
                     "exclude": exclusions,
                     "scan_warnings": warnings,
                 }
+                if fingerprint == saved.get("fingerprint"):
+                    info["built_at"] = saved["built_at"]
+                    with contextlib.closing(sqlite3.connect(destination)) as existing:
+                        existing.execute("UPDATE metadata SET value=?", (json.dumps(info),))
+                        existing.commit()
+                    print(f"Checked {count:,} paths in {time.perf_counter() - started:.2f}s. No path changes.")
+                    if warnings:
+                        print("Scan emitted warnings; see bfd's output above.", file=sys.stderr)
+                    return 0
+                db.execute("INSERT INTO files(path) SELECT path FROM scanned ORDER BY path")
+                db.executemany(
+                    "INSERT INTO paths(rowid, search_path) VALUES (?, ?)",
+                    ((row_id, raw.decode("utf-8", "replace").casefold())
+                     for row_id, raw in db.execute("SELECT id, path FROM files")),
+                )
+                db.execute("INSERT INTO paths(paths) VALUES ('optimize')")
                 db.execute("INSERT INTO metadata VALUES (?)", (json.dumps(info),))
                 db.execute(f"PRAGMA user_version={SCHEMA}")
                 db.commit()
+                db.execute("VACUUM")
             with staging.open("rb") as handle:
                 os.fsync(handle.fileno())
             os.replace(staging, destination)
@@ -194,7 +242,7 @@ def build_index(args):
 
 
 def candidates(query):
-    # Sample trigrams to bound SQL work. instr below checks the complete substring.
+    # Sample trigrams to bound SQL work. Verify the full substring on candidates.
     grams = list(dict.fromkeys(query[i:i + 3] for i in range(len(query) - 2)))
     if len(grams) > 16:
         grams = [grams[i * (len(grams) - 1) // 15] for i in range(16)]
@@ -212,12 +260,12 @@ def find_paths(db, query, limit=0, under=None, name_only=False):
         params.append(candidates(query))
     else:
         sql = "SELECT f.path FROM files f WHERE 1"
-    sql += " AND instr(f.search_path, ?) > 0"
-    params.append(query)
     # These filters run on original paths so case folding cannot change root boundaries.
     prefix = os.fsencode(str(under).rstrip(os.sep) + os.sep) if under is not None else None
     count = 0
     for (raw,) in db.execute(sql, params):
+        if query not in raw.decode("utf-8", "replace").casefold():
+            continue
         if prefix is not None and not raw.startswith(prefix):
             continue
         if name_only and query not in raw.rsplit(b"/", 1)[-1].decode("utf-8", "replace").casefold():
@@ -270,12 +318,25 @@ def text_search(args):
 
 
 def status(args):
-    with contextlib.closing(open_index(args.db)) as db:
-        info = metadata(db)
-    info["database"] = str(args.db)
-    info["bytes"] = args.db.stat().st_size
-    print(json.dumps(info, indent=2))
+    print(json.dumps(index_info(args.db, breakdown=args.breakdown), indent=2))
     return 0
+
+
+def auto_refresh(args):
+    import refresh
+
+    return refresh.run(args)
+
+
+def desktop(args):
+    try:
+        from desktop import launch
+    except (ImportError, ValueError) as error:
+        raise RuntimeError(
+            "Desktop dependencies are missing. Install the .deb package, or "
+            "'sudo apt install python3-gi gir1.2-gtk-3.0'."
+        ) from error
+    return launch(args.db)
 
 
 def doctor(_args):
@@ -337,8 +398,15 @@ def main(argv=None):
     text.add_argument("--glob", action="append", default=[], help="bgrep include/exclude glob; repeatable.")
     text.add_argument("--threads", type=nonnegative, default=0, help="bgrep workers; 0 means auto.")
     text.set_defaults(run=text_search)
-    commands.add_parser("status", help="Show index roots, age, size and scan warnings.").set_defaults(run=status)
+    info = commands.add_parser("status", help="Show index roots, age, size and scan warnings.")
+    info.add_argument("--breakdown", action="store_true", help="Show SQLite table and index sizes.")
+    info.set_defaults(run=status)
     commands.add_parser("doctor", help="Check Python, SQLite and Blood tools.").set_defaults(run=doctor)
+    schedule = commands.add_parser("auto-refresh", help="Manage a per-user systemd refresh timer.")
+    schedule.add_argument("action", choices=("enable", "disable", "status"))
+    schedule.add_argument("--minutes", type=int, default=5, help="Minutes between scans, from 1 to 1440.")
+    schedule.set_defaults(run=auto_refresh)
+    commands.add_parser("app", help="Open the native Linux desktop application.").set_defaults(run=desktop)
     args = parser.parse_args(argv)
     args.db = args.db.expanduser().absolute()
     try:
@@ -352,6 +420,7 @@ if __name__ == "__main__":
     import signal
 
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    signal.signal(signal.SIGTERM, lambda _signal, _frame: sys.exit(130))
     try:
         sys.exit(main())
     except KeyboardInterrupt:

@@ -130,7 +130,13 @@ class SearchTests(unittest.TestCase):
         fake.write_text("#!/bin/sh\nprintf '/partial.txt\\000'\nexit 2\n")
         fake.chmod(0o755)
         env = dict(os.environ, PATH=f"{fake_bin}:{os.environ['PATH']}")
-        self.run_cli("index", self.root, expected=2, env=env)
+        runner = self.base / "fault-runner.py"
+        runner.write_bytes(SCRIPT.read_bytes())
+        result = subprocess.run(
+            [sys.executable, str(runner), "--db", str(self.db), "index", str(self.root)],
+            env=env, capture_output=True,
+        )
+        self.assertEqual(result.returncode, 2, result.stderr.decode())
         self.assertEqual(len(self.find("good.txt")), 1)
         self.find("partial", expected=1)
         self.assertFalse(list(self.base.glob(".index-*.tmp")))
@@ -165,10 +171,36 @@ class SearchTests(unittest.TestCase):
         queries += [name[start:start + length] for name in names[:60]
                     for start, length in [(0, 1), (2, 3), (4, 8), (0, 23)]]
         with contextlib.closing(app.open_index(self.db)) as db:
-            rows = db.execute("SELECT path, search_path FROM files").fetchall()
+            rows = [(raw, raw.decode("utf-8", "replace").casefold())
+                    for (raw,) in db.execute("SELECT path FROM files")]
             for query in queries:
                 expected = {raw for raw, text in rows if query.casefold() in text}
                 self.assertEqual(set(app.find_paths(db, query)), expected, repr(query))
+
+    def test_unchanged_refresh_preserves_index_and_reports_size(self):
+        self.write("unchanged.txt")
+        self.run_cli("index", self.root)
+        before = json.loads(self.run_cli("status", "--breakdown").stdout)
+        inode = self.db.stat().st_ino
+        output = self.run_cli("index").stdout
+        after = json.loads(self.run_cli("status", "--breakdown").stdout)
+        self.assertIn(b"No path changes", output)
+        self.assertEqual(self.db.stat().st_ino, inode)
+        self.assertEqual(after["built_at"], before["built_at"])
+        self.assertGreater(after["checked_at"], before["checked_at"])
+        self.assertEqual(after["bytes_per_path"], after["bytes"])
+        self.assertNotIn("sqlite_autoindex_files_1", after["storage_bytes"])
+        self.assertNotIn("paths_docsize", after["storage_bytes"])
+
+    def test_v1_index_can_refresh_without_reentering_roots(self):
+        import sqlite3
+
+        self.write("migrated.txt")
+        with sqlite3.connect(self.db) as db:
+            db.executescript("PRAGMA user_version=1; CREATE TABLE metadata(value TEXT);")
+            db.execute("INSERT INTO metadata VALUES (?)", (json.dumps({"roots": [str(self.root)]}),))
+        self.run_cli("index")
+        self.assertEqual(len(self.find("migrated.txt")), 1)
 
 
 if __name__ == "__main__":

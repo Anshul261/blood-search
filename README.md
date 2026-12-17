@@ -1,16 +1,39 @@
 # Super Search
 
 Local file search using [Blood's bfd and bgrep](https://github.com/anomalyco/blood).
-A small Python CLI, a SQLite filename index, and native text search.
+A native Linux desktop app and CLI with a compact SQLite filename index.
 
-No server, account, API key, telemetry, or Python dependencies. Nothing stays running
-between commands. Searches have no API cost.
+No server, account, API key or telemetry. Searches have no API cost.
+Optional auto-refresh exits after each scan, with no resident watcher.
 
-## Install
+## Install the desktop app
+
+Download `super-search_0.2.0_amd64.deb` from
+[the release page](https://github.com/Anshul261/super_search/releases/tag/v0.2.0).
+The package targets Ubuntu 22.04+ and Debian 12+ on x86-64.
+
+```sh
+sudo apt install ./super-search_0.2.0_amd64.deb
+```
+
+Open **Super Search** from the applications menu, or run `ssearch app`.
+Choose folders, type to search, then open a file, open its folder or copy its path.
+The window shows the real index size and last check time. It searches as you type
+and lets you load more than the first 300 results. `Ctrl+L` focuses search,
+Enter opens the selected file, and Escape clears the query.
+
+The download bundles both Blood tools. Python, GTK 3 and SQLite are system
+dependencies installed by `apt` if needed. There is no bundled browser or Python
+runtime. Desktop search covers filenames and paths; content search is available
+through `ssearch text`.
+
+## Install from source
 
 Linux first. Requires Python 3.10+, SQLite with FTS5 and the trigram tokenizer,
 and Blood's `bfd` and `bgrep`. Ubuntu 22.04+ meets the native tools' glibc requirement.
-The CLI uses POSIX file locking; Windows is not supported in this version.
+The CLI uses only Python's standard library and POSIX file locking.
+The desktop also needs `python3-gi` and `gir1.2-gtk-3.0`.
+Windows and macOS packages are not provided.
 
 Install the Blood tools using their official instructions:
 
@@ -27,9 +50,10 @@ export PATH="$HOME/.local/bin:$PATH"
 ssearch doctor
 ```
 
-The installer copies one file to `~/.local/bin/ssearch`. Use `PREFIX=/your/prefix`
-to choose another install location. You can also run `python3 super_search.py`
-directly. The CLI looks for Blood tools on `PATH`, then in `~/.local/bin`.
+The installer puts the application in `~/.local/lib/super-search` and links
+`~/.local/bin/ssearch` to it. Use `PREFIX=/your/prefix` to choose another location.
+You can also run `python3 super_search.py` directly. The CLI first looks for
+bundled Blood tools, then on `PATH`, then in `~/.local/bin`.
 
 ## Use
 
@@ -58,6 +82,7 @@ ssearch text -- -draft ~/Documents
 # Rebuild using the previous roots. See the snapshot's age and size.
 ssearch index
 ssearch status
+ssearch status --breakdown
 ```
 
 The first `index` without roots uses your home directory. `text` without roots
@@ -76,21 +101,51 @@ directory-depth limit.
 Text search is literal and case-insensitive by default. Use `--regex`,
 `--case-sensitive`, or `--binary` as needed. `--binary` treats binary files as
 text and can emit arbitrary bytes. PDF, Office and image text extraction is
-not included. Results stream in the engine's discovery order, without sorting.
+not included. Text results stream in the engine's discovery order, without sorting.
+
+## Automatic refresh
+
+After building your first index, check **Auto-refresh every 5 minutes** in the app,
+or use:
+
+```sh
+ssearch auto-refresh enable
+ssearch auto-refresh enable --minutes 15
+ssearch auto-refresh status
+ssearch auto-refresh disable
+```
+
+This installs a timer in your systemd user session. It keeps working after the app
+closes, while your user session is running. No root access is needed. It starts
+within about 2 minutes, then runs about 5 minutes after each scan finishes,
+with up to 30 seconds of scheduling jitter. It does not promise instant updates.
+If your user session stops at logout, it resumes when you log back in.
+
+Each scan uses 2 bfd workers, lower CPU priority and idle I/O priority. It compares
+the full set of filenames with the previous scan. If they are unchanged, only the
+last-checked metadata is updated. It does not read file contents, and it does not
+rebuild the trigram index on unchanged scans.
+
+The timer is specific to the index selected by `--db`. It reuses saved folders,
+exclusions and symlink settings. If a configured directory is missing, the scan
+fails and keeps the previous index.
+Disable auto-refresh before uninstalling the application.
 
 ## Keeping it small
 
 - `bfd` walks the filesystem once when you refresh the index.
-- SQLite stores paths and a compact trigram index, not file contents.
+- SQLite stores each original path once and a contentless trigram index.
+  There is no second case-folded path column, permanent duplicate-check index
+  or per-document token-count table.
 - Queries of three or more characters use the trigram index. One- and
   two-character queries scan the path table.
 - `bgrep` reads contents on demand. The CLI replaces itself with the native
   process, so there is no Python process buffering search results.
-- Refreshes write a separate database and atomically replace the old one.
+- Changed snapshots write a separate database and atomically replace the old one.
   Searches can continue during a refresh. Failed refreshes keep the old index.
 
-The index is a snapshot. New, renamed and deleted files appear after `ssearch index`.
-There is deliberately no file watcher or scheduled task.
+The index is a snapshot. New, renamed and deleted files appear after a manual
+or scheduled refresh. Indexes from v0.1.0 are upgraded on the next `ssearch index`.
 
 The index lives at `$XDG_CACHE_HOME/super-search/index.sqlite3`, or
 `~/.cache/super-search/index.sqlite3`. Each published index has mode `0600`.
@@ -125,23 +180,45 @@ Install both Blood tools, then:
 
 ```sh
 python3 -m unittest discover -s tests -v
+xvfb-run -a python3 -m unittest discover -s tests -v
 python3 benchmarks/bench.py --files 50000 --runs 15
+python3 benchmarks/compare.py --files 100000 --runs 21
 ```
+
+GTK integration tests need a display and the desktop dependencies. On a headless
+machine, `xvfb-run` supplies a display. Without GTK, the 3 desktop tests are skipped.
+The comparison benchmark needs the v0.1.0 commit in your local Git history.
 
 The benchmark creates disposable empty files. It measures index build time,
 index size, warm filename-query latency including Python startup, and the
 largest child process's peak RSS. It does not measure content search or
 cold-disk latency. Performance on your filesystem will vary.
 
-An example run on Linux x86_64 with Python 3.12.3, bfd 0.1.2 and 100,000
-synthetic files built the index in 0.616 seconds. The index used 30.461 MiB.
-The median warm CLI query took 44.873 ms over 21 runs, including Python startup.
-The largest child process peaked at 27.434 MiB RSS. This is a filename benchmark,
-not a claim about whole-device or document-content search.
+One same-corpus run with 100,000 synthetic files, Python 3.12.3 and bfd 0.1.2
+reduced the index from 30.766 MiB to 13.992 MiB, a 54.52% reduction.
+That is 146.72 bytes per path in this fixture. The new index built in 0.521 seconds,
+an unchanged refresh took 0.154 seconds, and the median warm CLI query took
+26.970 ms across 21 runs. Path length and trigram variety affect index size.
+These are filename measurements, not whole-device or content-search guarantees.
 
-Blood binaries are installed separately and are not bundled in this repository.
-See their upstream project for compiler availability, supported platforms and
-tool limitations.
+## Build a package
+
+Requires Python 3, `curl`, `dpkg-deb` and internet access during the build:
+
+```sh
+python3 packaging/build_deb.py
+```
+
+The builder downloads pinned bfd 0.1.2 and bgrep 0.1.7 baseline x86-64 releases,
+checks each archive against upstream SHA-256 checksums, and writes a `.deb`
+and checksum file under `dist/`. The baseline binaries do not require AVX2.
+Only an explicit list of application files goes into the package. Local indexes,
+`.env`, Git metadata and test fixtures are excluded.
+
+The app requires no network connection after installation.
+Blood's MIT license and Geist's SIL Open Font License are included in the package.
+The bundled font comes from [Google Fonts' Geist source](https://github.com/google/fonts/tree/main/ofl/geist).
+See [Blood](https://github.com/anomalyco/blood) for tool and platform limits.
 
 ## License
 
