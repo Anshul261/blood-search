@@ -32,4 +32,4 @@ python3 demo/render.py --format landscape --rain-dir /tmp/blood-rain-render
 Dependencies: the app's normal desktop requirements, FFmpeg, Xvfb, xdotool,
 Python GI bindings, Pillow and NumPy. fd is needed for the comparison benchmark.
 The rain opening additionally needs Blender 4.5 and an NVIDIA OptiX/CUDA GPU.
-Outputs default to `dist/demo-v3/`.
+Outputs default to `dist/demo-v4/`.

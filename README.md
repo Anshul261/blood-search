@@ -15,7 +15,7 @@ compiler is not available yet.
 ## Install
 
 Download `blood-search_0.5.0_amd64.deb` from
-[the release page](https://github.com/Anshul261/super_search/releases/tag/v0.5.0):
+[the release page](https://github.com/Anshul261/blood-search/releases/tag/v0.5.0):
 
 ```sh
 sudo apt install ./blood-search_0.5.0_amd64.deb
@@ -153,10 +153,10 @@ user session, including migration from an existing Python timer.
 
 ## Demo
 
-[![Watch the native Blood Search demo](docs/demo-poster-v3.png)](https://github.com/Anshul261/super_search/releases/download/v0.5.0/blood-search-demo-landscape-v3.mp4)
+[![Watch the native Blood Search demo](docs/demo-poster-v3.png)](https://github.com/Anshul261/blood-search/releases/download/v0.5.0/blood-search-demo-landscape-v4.mp4)
 
-[X feed video](https://github.com/Anshul261/super_search/releases/download/v0.5.0/blood-search-demo-portrait-v3.mp4)
-· [Landscape video](https://github.com/Anshul261/super_search/releases/download/v0.5.0/blood-search-demo-landscape-v3.mp4)
+[X feed video](https://github.com/Anshul261/blood-search/releases/download/v0.5.0/blood-search-demo-portrait-v4.mp4)
+· [Landscape video](https://github.com/Anshul261/blood-search/releases/download/v0.5.0/blood-search-demo-landscape-v4.mp4)
 
 This video records the **compiled native v0.5 application** under WSL2. Indexed
 lookup and live filesystem comparisons are presented separately, with test
@@ -167,8 +167,8 @@ conditions shown. The red-lit blood-rain opening and production sources are in
 
 ```sh
 sudo apt install build-essential pkg-config libgtk-3-dev libsqlite3-dev libfontconfig1-dev
-git clone https://github.com/Anshul261/super_search.git
-cd super_search
+git clone https://github.com/Anshul261/blood-search.git
+cd blood-search
 make -C native
 sh install.sh
 export PATH="$HOME/.local/bin:$PATH"

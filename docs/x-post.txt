@@ -4,4 +4,4 @@ Blood Search is native Linux, built with @opencode and Blood's bfd + bgrep from 
 
 Same results verified across 41 runs. Open source:
 
-https://github.com/Anshul261/super_search
+https://github.com/Anshul261/blood-search

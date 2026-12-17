@@ -94,7 +94,7 @@ def build(output):
             "libgtk-3-0 (>= 3.24) | libgtk-3-0t64 (>= 3.24), "
             "libglib2.0-0 (>= 2.56) | libglib2.0-0t64 (>= 2.56)\n"
             "Recommends: systemd, dbus-user-session\n"
-            "Homepage: https://github.com/Anshul261/super_search\n"
+            "Homepage: https://github.com/Anshul261/blood-search\n"
             "Description: Blood Search, local file search with a compact index\n"
             " Compiled native GTK application and CLI using Blood's bfd and bgrep.\n"
             " No Python runtime is required.\n"

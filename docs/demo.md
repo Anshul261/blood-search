@@ -2,10 +2,10 @@
 
 The current demo is **48.8 seconds** and records the compiled Linux v0.5.0 app.
 It retains the red-lit blood-rain opening and adds two separately labelled
-performance comparisons.
+performance comparisons. The v4 closing screen omits the repository address.
 
-- [X feed export, 1080 × 1350](https://github.com/Anshul261/super_search/releases/download/v0.5.0/blood-search-demo-portrait-v3.mp4)
-- [Landscape export, 1920 × 1080](https://github.com/Anshul261/super_search/releases/download/v0.5.0/blood-search-demo-landscape-v3.mp4)
+- [X feed export, 1080 × 1350](https://github.com/Anshul261/blood-search/releases/download/v0.5.0/blood-search-demo-portrait-v4.mp4)
+- [Landscape export, 1920 × 1080](https://github.com/Anshul261/blood-search/releases/download/v0.5.0/blood-search-demo-landscape-v4.mp4)
 
 Both files use H.264, 30 fps, AAC stereo, BT.709 color and MP4 fast start.
 The Blood opening, captions, comparisons and original audio are editorial layers.
@@ -108,7 +108,7 @@ python3 demo/render.py --format portrait --rain-dir /tmp/blood-rain-render
 python3 demo/render.py --format landscape --rain-dir /tmp/blood-rain-render
 ```
 
-Outputs go to `dist/demo-v3`. Rendered rain uses Blender 4.5 with OptiX or CUDA.
+Outputs go to `dist/demo-v4`. Rendered rain uses Blender 4.5 with OptiX or CUDA.
 The renderer reads indexed measurements from `docs/native-measurements.json` and
 live-scan measurements from `docs/live-comparison.json`.
 

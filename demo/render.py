@@ -13,14 +13,14 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "dist/demo-v3"
+OUTPUT = ROOT / "dist/demo-v4"
 FPS = 30
 BG = (10, 10, 10)
 INK = (242, 242, 242)
 MUTED = (166, 166, 166)
 RED = (211, 47, 47)
 RED_TEXT = (255, 112, 118)
-REVISION = "v3"
+REVISION = "v4"
 
 # Source intervals remain at 1x. Only pauses between demonstrations are trimmed.
 SCENES = [
@@ -409,10 +409,8 @@ def outro(image, time, portrait):
          27 if portrait else 31, MUTED, anchor="ma")
     text(image, "@anomalyco   @opencode", width/2, cy + (546 if portrait else 501),
          31 if portrait else 35, anchor="ma")
-    url_y = height - (285 if portrait else 225)
-    text(image, "github.com/Anshul261/super_search", width/2, url_y,
-         28 if portrait else 36, INK, anchor="ma")
-    text(image, "Open source · Linux release available", width/2, url_y + 56,
+    text(image, "Open source · Linux release available", width/2,
+         height - (229 if portrait else 169),
          25 if portrait else 28, MUTED, anchor="ma")
 
 

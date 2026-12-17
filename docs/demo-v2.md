@@ -12,8 +12,8 @@ Use [the native comparison](native-measurements.json) for current measurements.
 
 ## Downloads
 
-- [Portrait, 1080 × 1350, for the X feed](https://github.com/Anshul261/super_search/releases/download/v0.4.0/blood-search-demo-portrait-v2.mp4)
-- [Landscape, 1920 × 1080](https://github.com/Anshul261/super_search/releases/download/v0.4.0/blood-search-demo-landscape-v2.mp4)
+- [Portrait, 1080 × 1350, for the X feed](https://github.com/Anshul261/blood-search/releases/download/v0.4.0/blood-search-demo-portrait-v2.mp4)
+- [Landscape, 1920 × 1080](https://github.com/Anshul261/blood-search/releases/download/v0.4.0/blood-search-demo-landscape-v2.mp4)
 
 Both exports use H.264 video, 30 fps, AAC stereo audio, BT.709 color and MP4 fast start.
 Captions are part of the picture, so the demo works with sound muted.
@@ -121,7 +121,7 @@ recording command above.
 > Local file search, slash commands and auto-refresh.
 >
 > Real-time demo with 100k generated files. Open source:
-> https://github.com/Anshul261/super_search
+> https://github.com/Anshul261/blood-search
 
 The handles were verified from [Anomaly's site](https://anoma.ly) and
 [OpenCode's site](https://opencode.ai/llms.txt).

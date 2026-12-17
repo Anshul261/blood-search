@@ -22,7 +22,7 @@ def main():
     parser.add_argument("--comparison", type=Path, default=ROOT / "docs/live-comparison.json")
     parser.add_argument("--native", type=Path, default=ROOT / "build/native/blood-search")
     parser.add_argument("--xdotool", default="xdotool")
-    parser.add_argument("--output", type=Path, default=ROOT / "dist/demo-v3")
+    parser.add_argument("--output", type=Path, default=ROOT / "dist/demo-v4")
     args = parser.parse_args()
     report = json.loads(args.comparison.read_text())
     corpus = Path(report["fixture"])
