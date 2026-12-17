@@ -8,10 +8,13 @@ Optional auto-refresh exits after each scan, with no resident watcher.
 
 ## Watch the demo
 
-[![Watch the Blood Search demo](docs/demo-poster.png)](https://github.com/Anshul261/super_search/releases/download/v0.4.0/blood-search-demo-landscape.mp4)
+[![Watch the Blood Search demo](docs/demo-poster-v2.png)](https://github.com/Anshul261/super_search/releases/download/v0.4.0/blood-search-demo-landscape-v2.mp4)
 
-[Watch the landscape demo](https://github.com/Anshul261/super_search/releases/download/v0.4.0/blood-search-demo-landscape.mp4)
-· [Download the X feed version](https://github.com/Anshul261/super_search/releases/download/v0.4.0/blood-search-demo-portrait.mp4)
+[Watch the landscape demo](https://github.com/Anshul261/super_search/releases/download/v0.4.0/blood-search-demo-landscape-v2.mp4)
+· [Download the X feed version](https://github.com/Anshul261/super_search/releases/download/v0.4.0/blood-search-demo-portrait-v2.mp4)
+
+The revised opening features 3D blood rain under red lighting, a liquid wordmark
+reveal, and prominent Blood credits.
 
 The demo records the working Linux app under WSL2 against 100,000 generated files.
 App footage plays at 1×. The measured median warm CLI lookup was **20.2 ms** over

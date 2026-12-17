@@ -19,10 +19,12 @@ BG = (10, 10, 10)
 INK = (242, 242, 242)
 MUTED = (166, 166, 166)
 RED = (211, 47, 47)
+RED_TEXT = (255, 112, 118)
+REVISION = "v2"
 
 # Source intervals remain at 1x. Only pauses between demonstrations are trimmed.
 SCENES = [
-    ("intro", 3.4, None, "", ""),
+    ("intro", 5.0, None, "", ""),
     ("invoice", 4.5, 0.8, "Find the invoice.", "Search across your folders. Copy the path."),
     ("commands", 5.1, 5.5, "Stay on the keyboard.", "Type / for commands. Tab completes."),
     ("path", 4.0, 11.0, "Narrow the search.", "/path searches the full file location."),
@@ -122,6 +124,55 @@ def droplet(image, cx, cy, size, fill=1.0, phase=0.0, alpha=1.0):
     image.paste(layer, (round(cx - layer.width / 2), round(cy - layer.height / 2)), mask)
 
 
+@lru_cache(maxsize=24)
+def lettering_mask(value, size, weight):
+    face = font(size, weight)
+    mask = Image.new("L", (math.ceil(face.getlength(value)) + 12, size * 2))
+    ImageDraw.Draw(mask).text((4, 0), value, font=face, fill=255)
+    return mask.crop(mask.getbbox())
+
+
+def liquid_lettering(image, value, cx, top, size, progress=1.0, phase=0.0, color=RED):
+    mask = lettering_mask(value, size, 600)
+    width, height = mask.size
+    layer = Image.new("RGB", mask.size, (104, 30, 35) if color == RED else color)
+    if progress >= .999:
+        layer.paste(color, (0, 0, width, height))
+    else:
+        level = height * (1-progress)
+        edge = [(x, level + math.sin(x / max(width, 1) * math.pi * 4 + phase) * height*.045)
+                for x in range(0, width + 3, 3)]
+        ImageDraw.Draw(layer).polygon(edge + [(width, height), (0, height)], fill=color)
+    image.paste(layer, (round(cx-width/2), round(top)), mask)
+    return width, height
+
+
+def liquid_pool(image, time, depth):
+    width, height = image.size
+    edge = [(x, height-depth + math.sin(x/width*math.pi*3-time*2.2)*10
+             + math.sin(x/width*math.pi*7+time*1.4)*4)
+            for x in range(0, width+8, 8)]
+    ImageDraw.Draw(image).polygon(edge + [(width, height), (0, height)], fill=RED)
+
+
+def blood_edges(image, local_time, portrait):
+    """Liquid moves in the canvas margins, outside the recorded application."""
+    width, height = image.size
+    pulse = 1-ease(local_time/.8)
+    base = (13 if portrait else 18) + pulse*18
+    points = [(max(4, base + math.sin(y*.009-local_time*3.8)*6), y)
+              for y in range(0, height+8, 8)]
+    draw = ImageDraw.Draw(image)
+    draw.polygon([(0, 0), *points, (0, height)], fill=RED)
+    right = [(width-7-math.sin(y*.011+local_time*3)*4, y)
+             for y in range(0, height+8, 8)]
+    draw.polygon([(width, 0), *right, (width, height)], fill=(104, 22, 28))
+    liquid_pool(image, local_time, 15)
+    if local_time < .85:
+        y = -70 + (height+140)*ease(local_time/.85)
+        droplet(image, base+8, y, 42)
+
+
 class Footage:
     def __init__(self, path):
         self.process = subprocess.Popen([
@@ -167,10 +218,9 @@ def scene_at(time):
 
 def header(image, width, portrait):
     margin = 64 if portrait else 96
-    droplet(image, margin + 14, 69, 26)
-    text(image, "Blood Search", margin + 40, 46, 32, weight=500)
-    if not portrait:
-        text(image, "Blood's bfd + bgrep", width - margin, 48, 27, MUTED, anchor="ra")
+    droplet(image, margin + 17, 69, 38)
+    text(image, "Blood Search", margin + 48, 46, 32, weight=500)
+    text(image, "Blood's bfd + bgrep", width - margin, 48, 27, RED_TEXT, anchor="ra")
 
 
 def camera(name, time, portrait):
@@ -198,6 +248,7 @@ def camera(name, time, portrait):
 def app_scene(image, scene, local_time, footage, portrait):
     width, height = image.size
     _, duration, raw_start, title, subtitle = scene
+    blood_edges(image, local_time, portrait)
     header(image, width, portrait)
     margin = 64 if portrait else 96
     y = 151 if portrait else 125
@@ -220,28 +271,59 @@ def app_scene(image, scene, local_time, footage, portrait):
         crop = Image.blend(Image.new("RGB", size, BG), crop, opacity)
     image.paste(crop, (px, py))
     text(image, "Linux / WSL2 · Generated demo files · 1× playback",
-         margin, height - 64, 23 if portrait else 26, MUTED)
+         margin, height - 82, 23 if portrait else 26, MUTED)
 
 
-def intro(image, time, portrait):
+def intro(image, time, portrait, rain=None):
     width, height = image.size
-    arrival = ease(time / .9)
-    center_y = height * .37
-    droplet(image, width/2, center_y - 70 - (1-arrival)*115,
-            140 + math.sin(min(time, 1)*math.pi)*12,
-            fill=ease(time / .85), phase=time*5)
-    alpha = .6 + .4*ease(time/.55)
-    text(image, "Blood Search", width/2, center_y + 50 + (1-arrival)*20,
-         102 if portrait else 126, weight=500, anchor="ma", alpha=alpha)
-    text(image, "Built with Blood's bfd + bgrep.", width/2, center_y + 202,
-         37 if portrait else 43, color=MUTED, anchor="ma",
-         alpha=.5+.5*ease((time-.2)/.6))
-    text(image, "Fast local file search.", width/2, center_y + 268,
-         31 if portrait else 36, anchor="ma", alpha=ease((time-.45)/.6))
+    if rain is not None:
+        scale = max(width/rain.width, height/rain.height)
+        rain = rain.resize((round(rain.width*scale), round(rain.height*scale)),
+                           Image.Resampling.LANCZOS)
+        left, top = (rain.width-width)//2, (rain.height-height)//2
+        rain = rain.crop((left, top, left+width, top+height))
+        veil = .04+.70*ease((time-.65)/1.0)
+        image.paste(Image.blend(rain, Image.new("RGB", image.size, BG), veil))
+    else:
+        liquid_pool(image, time, (112 if portrait else 86) * ease(time/1.3))
+    arrival = ease(time/.85)
+    cy = height * .235
+    for delay, shift in (() if rain is not None else ((0.0, -110), (.28, 110), (.52, -54))):
+        progress = (time-delay)/.8
+        if 0 < progress < 1:
+            droplet(image, width/2+shift*(1-ease(progress)),
+                    -50+(cy+60)*ease(progress), 44*(1-.35*progress))
+    if rain is None:
+        droplet(image, width/2, cy-(1-arrival)*130,
+                (310 if portrait else 280) + math.sin(min(time, 1)*math.pi)*18,
+                fill=.12+.88*ease(time/1.1), phase=time*5)
+    else:
+        text(image, "Blood Search", 64 if portrait else 96, 50, 30, weight=500)
+    if rain is not None and time < 1.1:
+        return
+    fill = .2+.8*ease((time-(1.1 if rain is not None else .2))/1.15)
+    if portrait:
+        liquid_lettering(image, "Blood", width/2, 525, 220, fill, time*4)
+        liquid_lettering(image, "Search", width/2, 732, 126, color=INK)
+        credit_y, subtitle_y = 945, 1022
+    else:
+        size = 166
+        blood_width = lettering_mask("Blood", size, 600).width
+        search_width = lettering_mask("Search", size, 600).width
+        left = (width-blood_width-search_width-42)/2
+        liquid_lettering(image, "Blood", left+blood_width/2, 480, size, fill, time*4)
+        liquid_lettering(image, "Search", left+blood_width+42+search_width/2,
+                         480, size, color=INK)
+        credit_y, subtitle_y = 720, 800
+    text(image, "Built with Blood's bfd + bgrep.", width/2, credit_y,
+         40 if portrait else 48, color=RED_TEXT, anchor="ma")
+    text(image, "Fast local file search.", width/2, subtitle_y,
+         32 if portrait else 36, anchor="ma", alpha=.6+.4*ease(time/.6))
 
 
 def benchmark(image, time, metrics, portrait):
     width, height = image.size
+    blood_edges(image, time, portrait)
     header(image, width, portrait)
     margin = 64 if portrait else 120
     text(image, "100,000 demo files.", margin, 178 if portrait else 148,
@@ -249,7 +331,7 @@ def benchmark(image, time, metrics, portrait):
     number = f'{metrics["warm_cli_median_ms"]:.1f}'
     y = 390 if portrait else 310
     text(image, number, margin, y + (1-ease(time/.4))*24, 190 if portrait else 210,
-         weight=450)
+         color=RED_TEXT, weight=450)
     number_width = font(190 if portrait else 210, 450).getlength(number)
     text(image, "ms", margin + number_width + 20, y + 115, 54, MUTED)
     text(image, "Median warm CLI search", margin, y + 265, 39 if portrait else 44)
@@ -262,28 +344,30 @@ def benchmark(image, time, metrics, portrait):
         text(image, "MiB", 1540, y + 106, 47, MUTED)
         text(image, "Filename index", 1220, y + 215, 36, MUTED)
     text(image, "Measured on Linux / WSL2 using generated filenames.",
-         margin, height - 100, 24 if portrait else 28, MUTED)
+         margin, height - 130, 24 if portrait else 28, MUTED)
     text(image, "Your files and hardware will affect the result.",
-         margin, height - 62, 24 if portrait else 28, MUTED)
+         margin, height - 92, 24 if portrait else 28, MUTED)
 
 
 def outro(image, time, portrait):
     width, height = image.size
-    cy = height * .29
-    droplet(image, width/2, cy, 105 + 4*math.sin(min(time, 1.5)*math.pi/1.5))
-    text(image, "Blood Search", width/2, cy + 110, 96 if portrait else 112,
-         weight=500, anchor="ma")
-    text(image, "Runs locally. No API fees.", width/2, cy + 255,
+    liquid_pool(image, time, 100 if portrait else 80)
+    cy = height * (.24 if portrait else .22)
+    droplet(image, width/2, cy, (260 if portrait else 220) + 9*math.sin(time*2),
+            fill=.75+.25*ease(time/.7), phase=time*4)
+    text(image, "Blood Search", width/2, cy + (190 if portrait else 160),
+         96 if portrait else 112, color=RED_TEXT, weight=500, anchor="ma")
+    text(image, "Runs locally. No API fees.", width/2, cy + (350 if portrait else 305),
          36 if portrait else 43, anchor="ma")
-    text(image, "Blood tools by Anomaly", width/2, cy + 332,
-         36 if portrait else 42, anchor="ma")
-    text(image, "bfd + bgrep · SQLite filename index", width/2, cy + 392,
+    text(image, "Blood tools by Anomaly", width/2, cy + (425 if portrait else 380),
+         36 if portrait else 42, color=RED_TEXT, anchor="ma")
+    text(image, "bfd + bgrep · SQLite filename index", width/2, cy + (488 if portrait else 443),
          27 if portrait else 31, MUTED, anchor="ma")
-    text(image, "@anomalyco   @opencode", width/2, cy + 458,
+    text(image, "@anomalyco   @opencode", width/2, cy + (546 if portrait else 501),
          31 if portrait else 35, anchor="ma")
-    url_y = cy + 570 if portrait else height - 136
+    url_y = height - (285 if portrait else 225)
     text(image, "github.com/Anshul261/super_search", width/2, url_y,
-         28 if portrait else 36, (145, 181, 240), anchor="ma")
+         28 if portrait else 36, INK, anchor="ma")
     text(image, "Open source · Linux release available", width/2, url_y + 56,
          25 if portrait else 28, MUTED, anchor="ma")
 
@@ -317,6 +401,18 @@ def make_audio(path):
             frequency = chord[step % 3] * 4
             signal = np.sin(2*np.pi*frequency*t) + .16*np.sin(2*np.pi*frequency*2*t)
             add(bar*beat*4+step*beat, signal*envelope*.022, .3+.4*(step%2))
+    # Original water-like texture and drop impacts for the red-lit opening.
+    rng = np.random.default_rng(49)
+    rain_time = np.arange(round(5*rate))/rate
+    noise = rng.normal(0, 1, len(rain_time))
+    soft_noise = np.convolve(noise, np.ones(9)/9, mode="same")
+    rain_envelope = np.minimum(rain_time/.25, 1)*np.minimum((5-rain_time)/.8, 1)
+    add(0, soft_noise*rain_envelope*.012, .5)
+    for start in np.arange(.12, 4.7, .19):
+        t = np.arange(round(.16*rate))/rate
+        phase = 2*np.pi*(180*t + 330*(1-np.exp(-t*25))/25)
+        impact = np.sin(phase)*(1-np.exp(-t*600))*np.exp(-t*35)
+        add(float(start), impact*.035, float(rng.uniform(.15, .85)))
     timeline = np.arange(samples) / rate
     fade = np.minimum(timeline / .8, 1) * np.minimum(np.maximum(DURATION-timeline, 0)/1.3, 1)
     audio *= fade[:, None]
@@ -328,13 +424,18 @@ def make_audio(path):
         output.writeframes((audio * 32767).astype("<i2").tobytes())
 
 
-def draw_frame(time, shape, footage, metrics):
+def draw_frame(time, shape, footage, metrics, rain_dir=None):
     portrait = shape == "portrait"
     size = (1080, 1350) if portrait else (1920, 1080)
     image = Image.new("RGB", size, BG)
     scene, local = scene_at(time)
     if scene[0] == "intro":
-        intro(image, local, portrait)
+        rain = None
+        if rain_dir:
+            number = min(150, 1+int(local*FPS))
+            with Image.open(rain_dir / f"frame-{number:04d}.png") as source:
+                rain = source.convert("RGB")
+        intro(image, local, portrait, rain)
     elif scene[0] == "benchmark":
         benchmark(image, local, metrics, portrait)
     elif scene[0] == "outro":
@@ -344,14 +445,14 @@ def draw_frame(time, shape, footage, metrics):
     return image
 
 
-def render(shape, output, stills=False):
+def render(shape, output, stills=False, rain_dir=None):
     metrics = json.loads((output / "measurements.json").read_text())
     footage = Footage(output / "raw-app.mp4")
     if stills:
-        times = [1.8, 5.6, 9.2, 11.6, 15.5, 21.0, 25.0, 27.2, 31.0, 36.0]
+        times = [.4, 2.8, 7.2, 10.8, 13.2, 17.1, 22.6, 28.8, 32.6, 37.6]
         thumbs = []
         for time in times:
-            frame = draw_frame(time, shape, footage, metrics)
+            frame = draw_frame(time, shape, footage, metrics, rain_dir)
             frame.save(output / f"{shape}-{time:04.1f}.png")
             frame.thumbnail((480, 600))
             thumbs.append((time, frame))
@@ -364,12 +465,12 @@ def render(shape, output, stills=False):
         sheet.save(output / f"{shape}-storyboard.jpg", quality=92)
         footage.close()
         return
-    audio = output / "original-score.wav"
+    audio = output / f"original-score-{REVISION}.wav"
     if not audio.exists():
         make_audio(audio)
     width, height = (1080, 1350) if shape == "portrait" else (1920, 1080)
-    target = output / f"blood-search-demo-{shape}.mp4"
-    log = (output / f"encode-{shape}.log").open("wb")
+    target = output / f"blood-search-demo-{shape}-{REVISION}.mp4"
+    log = (output / f"encode-{shape}-{REVISION}.log").open("wb")
     encoder = subprocess.Popen([
         "ffmpeg", "-hide_banner", "-loglevel", "warning", "-y",
         "-f", "rawvideo", "-pix_fmt", "rgb24", "-video_size", f"{width}x{height}",
@@ -387,7 +488,7 @@ def render(shape, output, stills=False):
     ], stdin=subprocess.PIPE, stdout=log, stderr=log)
     try:
         for frame_index in range(round(DURATION*FPS)):
-            image = draw_frame(frame_index/FPS, shape, footage, metrics)
+            image = draw_frame(frame_index/FPS, shape, footage, metrics, rain_dir)
             encoder.stdin.write(image.tobytes())
         encoder.stdin.close()
         if encoder.wait(timeout=120):
@@ -406,8 +507,10 @@ def main():
     parser.add_argument("--format", choices=("portrait", "landscape"), default="portrait")
     parser.add_argument("--output", type=Path, default=OUTPUT)
     parser.add_argument("--stills", action="store_true")
+    parser.add_argument("--rain-dir", type=Path,
+                        help="Blender-rendered frame-0001.png through frame-0150.png.")
     args = parser.parse_args()
-    render(args.format, args.output, args.stills)
+    render(args.format, args.output, args.stills, args.rain_dir)
 
 
 if __name__ == "__main__":
