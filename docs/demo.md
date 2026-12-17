@@ -2,14 +2,31 @@
 
 The current demo is **48.8 seconds** and records the compiled Linux v0.5.0 app.
 It retains the red-lit blood-rain opening and adds two separately labelled
-performance comparisons. The v4 closing screen omits the repository address.
+performance comparisons. The v5 cut adds a fuller electronic soundtrack and
+keeps the repository address off the closing screen.
 
-- [X feed export, 1080 × 1350](https://github.com/Anshul261/blood-search/releases/download/v0.5.0/blood-search-demo-portrait-v4.mp4)
-- [Landscape export, 1920 × 1080](https://github.com/Anshul261/blood-search/releases/download/v0.5.0/blood-search-demo-landscape-v4.mp4)
+- [X feed export, 1080 × 1350](https://github.com/Anshul261/blood-search/releases/download/v0.5.0/blood-search-demo-portrait-v5.mp4)
+- [Landscape export, 1920 × 1080](https://github.com/Anshul261/blood-search/releases/download/v0.5.0/blood-search-demo-landscape-v5.mp4)
 
 Both files use H.264, 30 fps, AAC stereo, BT.709 color and MP4 fast start.
 The Blood opening, captions, comparisons and original audio are editorial layers.
 Application footage remains at 1×.
+
+## Background music
+
+The original 96 BPM electronic score combines sustained chords, a repeating
+melody, bass, kick, light percussion and synthesized rain. The beat enters at
+five seconds and drops out for the closing credits. The mix targets -16 LUFS
+with a -1.5 dBTP ceiling and fades out at the end. It uses no third-party samples.
+
+To replace the audio in an existing export while copying its video stream:
+
+```sh
+python3 demo/render.py --format portrait \
+  --rescore dist/demo-v4/blood-search-demo-portrait-v4.mp4
+python3 demo/render.py --format landscape \
+  --rescore dist/demo-v4/blood-search-demo-landscape-v4.mp4
+```
 
 ## Indexed lookup
 
@@ -108,7 +125,7 @@ python3 demo/render.py --format portrait --rain-dir /tmp/blood-rain-render
 python3 demo/render.py --format landscape --rain-dir /tmp/blood-rain-render
 ```
 
-Outputs go to `dist/demo-v4`. Rendered rain uses Blender 4.5 with OptiX or CUDA.
+Outputs go to `dist/demo-v5`. Rendered rain uses Blender 4.5 with OptiX or CUDA.
 The renderer reads indexed measurements from `docs/native-measurements.json` and
 live-scan measurements from `docs/live-comparison.json`.
 

@@ -153,10 +153,10 @@ user session, including migration from an existing Python timer.
 
 ## Demo
 
-[![Watch the native Blood Search demo](docs/demo-poster-v3.png)](https://github.com/Anshul261/blood-search/releases/download/v0.5.0/blood-search-demo-landscape-v4.mp4)
+[![Watch the native Blood Search demo](docs/demo-poster-v3.png)](https://github.com/Anshul261/blood-search/releases/download/v0.5.0/blood-search-demo-landscape-v5.mp4)
 
-[X feed video](https://github.com/Anshul261/blood-search/releases/download/v0.5.0/blood-search-demo-portrait-v4.mp4)
-· [Landscape video](https://github.com/Anshul261/blood-search/releases/download/v0.5.0/blood-search-demo-landscape-v4.mp4)
+[X feed video](https://github.com/Anshul261/blood-search/releases/download/v0.5.0/blood-search-demo-portrait-v5.mp4)
+· [Landscape video](https://github.com/Anshul261/blood-search/releases/download/v0.5.0/blood-search-demo-landscape-v5.mp4)
 
 This video records the **compiled native v0.5 application** under WSL2. Indexed
 lookup and live filesystem comparisons are presented separately, with test

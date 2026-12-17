@@ -13,14 +13,15 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "dist/demo-v4"
+OUTPUT = ROOT / "dist/demo-v5"
 FPS = 30
 BG = (10, 10, 10)
 INK = (242, 242, 242)
 MUTED = (166, 166, 166)
 RED = (211, 47, 47)
 RED_TEXT = (255, 112, 118)
-REVISION = "v4"
+REVISION = "v5"
+LOUDNESS_FILTER = "loudnorm=I=-16:TP=-1.5:LRA=7"
 
 # Source intervals remain at 1x. Only pauses between demonstrations are trimmed.
 SCENES = [
@@ -418,9 +419,10 @@ def make_audio(path):
     rate = 48000
     samples = round(DURATION * rate)
     audio = np.zeros((samples, 2), dtype=np.float64)
-    beat = 60 / 88
+    beat = 60 / 96
     chords = [(130.813, 155.563, 195.998), (103.826, 130.813, 155.563),
               (155.563, 195.998, 233.082), (116.541, 146.832, 174.614)]
+    rng = np.random.default_rng(49)
 
     def add(start, signal, pan=.5):
         index = round(start * rate)
@@ -431,20 +433,54 @@ def make_audio(path):
         audio[index:index+length, 1] += signal[:length] * math.sqrt(pan)
 
     for bar in range(math.ceil(DURATION / (beat*4))):
-        chord = chords[bar % len(chords)]
-        t = np.arange(round((beat*4 + 1) * rate)) / rate
-        envelope = np.minimum(t/.7, 1) * np.exp(-np.maximum(t-beat*3, 0)/.7)
+        start = bar*beat*4
+        chord = chords[(bar//2) % len(chords)]
+        t = np.arange(round((beat*4 + 1.5) * rate)) / rate
+        envelope = np.minimum(t/.5, 1) * np.exp(-np.maximum(t-beat*3, 0)/.8)
         for i, frequency in enumerate(chord):
-            signal = np.sin(2*np.pi*frequency*t) + .13*np.sin(2*np.pi*frequency*2*t)
-            add(bar*beat*4, signal*envelope*.013, .25 + i*.25)
+            signal = np.sin(2*np.pi*frequency*t)
+            signal += .3*np.sin(2*np.pi*frequency*1.003*t)
+            signal += .15*np.sin(2*np.pi*frequency*2*t)
+            add(start, signal*envelope*.038, .2 + i*.3)
+        for step in range(8):
+            onset = start+step*beat/2
+            t = np.arange(round(.9*rate))/rate
+            envelope = (1-np.exp(-t/.008))*np.exp(-t/.16)
+            frequency = chord[(0, 1, 2, 1, 0, 2, 1, 2)[step]]*4
+            signal = (np.sin(2*np.pi*frequency*t)
+                      + .2*np.sin(2*np.pi*frequency*2*t))*envelope
+            level = .025 if onset < 5 else .06
+            pan = .25 if step % 2 else .75
+            add(onset, signal*level, pan)
+            add(onset+beat*.75, signal*level*.28, 1-pan)
+        if start < 5 or start >= 43.8:
+            continue
         for step in range(4):
-            t = np.arange(round(1.1 * rate)) / rate
-            envelope = (1-np.exp(-t/.009))*np.exp(-t/0.25)
-            frequency = chord[step % 3] * 4
-            signal = np.sin(2*np.pi*frequency*t) + .16*np.sin(2*np.pi*frequency*2*t)
-            add(bar*beat*4+step*beat, signal*envelope*.022, .3+.4*(step%2))
-    # Original water-like texture and drop impacts for the red-lit opening.
-    rng = np.random.default_rng(49)
+            onset = start+step*beat
+            # A pitched kick and harmonic bass stay audible on small speakers.
+            t = np.arange(round(.34*rate))/rate
+            phase = 2*np.pi*(48*t+95*.022*(1-np.exp(-t/.022)))
+            kick = np.sin(phase)*(1-np.exp(-t/.001))*np.exp(-t/.075)
+            add(onset, kick*.31)
+            t = np.arange(round(.47*rate))/rate
+            frequency = chord[0]/2
+            bass = sum(np.sin(2*np.pi*frequency*h*t)/h for h in range(1, 5))
+            bass *= (1-np.exp(-t/.025))*np.exp(-t/.18)
+            add(onset+.04, bass*.095)
+            if step % 2:
+                t = np.arange(round(.18*rate))/rate
+                noise = rng.normal(0, 1, len(t))
+                snap = noise-np.convolve(noise, np.ones(15)/15, mode="same")
+                snap *= (1-np.exp(-t/.001))*np.exp(-t/.026)
+                add(onset, snap*.065, .55)
+        for step in range(8):
+            t = np.arange(round(.09*rate))/rate
+            noise = rng.normal(0, 1, len(t))
+            hat = noise-np.convolve(noise, np.ones(5)/5, mode="same")
+            hat *= (1-np.exp(-t/.0007))*np.exp(-t/.012)
+            add(start+step*beat/2, hat*(.024 if step % 2 else .014),
+                .35 if step % 2 else .65)
+    # Water texture and pitched drops accompany the opening rain.
     rain_time = np.arange(round(5*rate))/rate
     noise = rng.normal(0, 1, len(rain_time))
     soft_noise = np.convolve(noise, np.ones(9)/9, mode="same")
@@ -458,7 +494,10 @@ def make_audio(path):
     timeline = np.arange(samples) / rate
     fade = np.minimum(timeline / .8, 1) * np.minimum(np.maximum(DURATION-timeline, 0)/1.3, 1)
     audio *= fade[:, None]
-    audio = np.clip(audio, -.92, .92)
+    audio = np.tanh(audio*1.2)
+    peak = np.max(np.abs(audio))
+    if peak:
+        audio *= .88/peak
     with wave.open(str(path), "wb") as output:
         output.setnchannels(2)
         output.setsampwidth(2)
@@ -523,7 +562,7 @@ def render(shape, output, stills=False, rain_dir=None):
         "-f", "rawvideo", "-pix_fmt", "rgb24", "-video_size", f"{width}x{height}",
         "-framerate", str(FPS), "-i", "-", "-i", str(audio),
         "-vf", "scale=in_range=pc:out_range=tv:out_color_matrix=bt709,format=yuv420p",
-        "-af", "loudnorm=I=-23:TP=-2:LRA=7",
+        "-af", LOUDNESS_FILTER,
         "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-threads", "4",
         "-profile:v", "high", "-level:v", "4.2",
         "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
@@ -554,9 +593,28 @@ def main():
     parser.add_argument("--format", choices=("portrait", "landscape"), default="portrait")
     parser.add_argument("--output", type=Path, default=OUTPUT)
     parser.add_argument("--stills", action="store_true")
+    parser.add_argument("--rescore", type=Path,
+                        help="Replace a finished video's audio without re-encoding its picture.")
     parser.add_argument("--rain-dir", type=Path,
                         help="Blender-rendered frame-0001.png through frame-0150.png.")
     args = parser.parse_args()
+    if args.rescore:
+        args.output.mkdir(parents=True, exist_ok=True)
+        audio = args.output / f"original-score-{REVISION}.wav"
+        make_audio(audio)
+        target = args.output / f"blood-search-demo-{args.format}-{REVISION}.mp4"
+        if args.rescore.resolve() == target.resolve():
+            parser.error("The source video and output must be different files.")
+        subprocess.run([
+            "ffmpeg", "-hide_banner", "-loglevel", "warning", "-y",
+            "-i", str(args.rescore), "-i", str(audio),
+            "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
+            "-af", LOUDNESS_FILTER, "-c:a", "aac", "-b:a", "192k",
+            "-ar", "48000", "-ac", "2", "-t", str(DURATION),
+            "-movflags", "+faststart", str(target),
+        ], check=True)
+        print(target)
+        return
     render(args.format, args.output, args.stills, args.rain_dir)
 
 

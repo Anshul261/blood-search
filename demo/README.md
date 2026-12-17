@@ -6,7 +6,7 @@ retained as `record.py` for the historical demo.
 
 See [the complete recording guide](../docs/demo.md).
 
-The production has three parts:
+The production steps:
 
 1. `benchmarks/compare_tools.py` creates 100,000 synthetic files and benchmarks live
    scans against fd and GNU find, checking every result.
@@ -14,7 +14,7 @@ The production has three parts:
    real search, clipboard, scheduling and refresh operations.
 3. `blood_rain.py` renders the red-lit opening in Blender Cycles.
 4. `render.py` adds captions, camera crops, the liquid wordmark and red accents,
-   original synthesized audio, measured performance and project credits.
+    an original 96 BPM electronic score, measured performance and project credits.
 5. The final MP4 files are separate release assets. They are not bundled in the app.
 
 The application clips are edited at 1× speed. The script does not synthesize UI
@@ -32,4 +32,5 @@ python3 demo/render.py --format landscape --rain-dir /tmp/blood-rain-render
 Dependencies: the app's normal desktop requirements, FFmpeg, Xvfb, xdotool,
 Python GI bindings, Pillow and NumPy. fd is needed for the comparison benchmark.
 The rain opening additionally needs Blender 4.5 and an NVIDIA OptiX/CUDA GPU.
-Outputs default to `dist/demo-v4/`.
+Outputs default to `dist/demo-v5/`. Use `--rescore EXISTING.mp4` to replace the
+soundtrack without re-encoding the video.
