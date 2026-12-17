@@ -58,7 +58,7 @@ def build(output):
         app = package / "usr/lib/super-search"
         assets = app / "assets"
         assets.mkdir(parents=True)
-        for name in ("super_search.py", "refresh.py", "desktop.py"):
+        for name in ("super_search.py", "refresh.py", "desktop.py", "commands.py"):
             shutil.copy2(ROOT / name, app / name)
         entry = app / "super_search.py"
         entry.write_text(entry.read_text().replace("#!/usr/bin/env python3", "#!/usr/bin/python3", 1))

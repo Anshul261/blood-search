@@ -8,19 +8,50 @@ Optional auto-refresh exits after each scan, with no resident watcher.
 
 ## Install the desktop app
 
-Download `super-search_0.2.0_amd64.deb` from
-[the release page](https://github.com/Anshul261/super_search/releases/tag/v0.2.0).
+Download `super-search_0.3.0_amd64.deb` from
+[the release page](https://github.com/Anshul261/super_search/releases/tag/v0.3.0).
 The package targets Ubuntu 22.04+ and Debian 12+ on x86-64.
 
 ```sh
-sudo apt install ./super-search_0.2.0_amd64.deb
+sudo apt install ./super-search_0.3.0_amd64.deb
 ```
 
 Open **Super Search** from the applications menu, or run `ssearch app`.
-Choose folders, type to search, then open a file, open its folder or copy its path.
-The window shows the real index size and last check time. It searches as you type
-and lets you load more than the first 300 results. `Ctrl+L` focuses search,
-Enter opens the selected file, and Escape clears the query.
+The app opens as a centered, floating Spotlight-style launcher. Type to search,
+use the arrow keys to select, and press Enter to open a file. Shift+Enter opens its
+folder, Ctrl+Shift+C copies its path, Ctrl+L focuses search, and Escape closes the
+launcher. Nothing stays running after it closes, apart from an enabled refresh timer.
+Repeated launches focus the existing window for that index.
+
+Type `/` for the command palette. Tab completes the selected command; Enter runs
+it. Typing a command does not execute it.
+
+| Command | Action |
+| --- | --- |
+| `/name invoice` | Search filenames only |
+| `/path projects/notes` | Search full paths |
+| `/refresh` | Refresh the index now |
+| `/folders` | Choose folders to index |
+| `/auto on` or `/auto off` | Enable or disable 5-minute scheduled refresh |
+| `/help` | Show the command list |
+
+Searches are literal. Use `/path /home/me/Documents` or `//home/me/Documents`
+to search a path that starts with `/`, instead of entering a command.
+
+**Settings** holds folder selection, manual refresh, automatic refresh and the last
+check time. The footer shows the real index size. Search results load in batches
+of 300, with a **Load more** button.
+
+To launch from anywhere, bind `ssearch app` to a shortcut in your desktop's
+Keyboard Shortcuts settings. The packaged command is `/usr/bin/ssearch app`.
+The app does not register a global shortcut automatically.
+
+### Screenshots
+
+These are native GTK windows with generated example files.
+
+![File launcher](docs/screenshots/launcher.png)
+![Slash commands](docs/screenshots/commands.png)
 
 The download bundles both Blood tools. Python, GTK 3 and SQLite are system
 dependencies installed by `apt` if needed. There is no bundled browser or Python
@@ -186,7 +217,7 @@ python3 benchmarks/compare.py --files 100000 --runs 21
 ```
 
 GTK integration tests need a display and the desktop dependencies. On a headless
-machine, `xvfb-run` supplies a display. Without GTK, the 3 desktop tests are skipped.
+machine, `xvfb-run` supplies a display. Without GTK, the desktop tests are skipped.
 The comparison benchmark needs the v0.1.0 commit in your local Git history.
 
 The benchmark creates disposable empty files. It measures index build time,

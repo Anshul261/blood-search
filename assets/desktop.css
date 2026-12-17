@@ -1,13 +1,15 @@
 /* Native GTK colors follow the system theme; blue marks focus and selection. */
 window { font-family: "Geist", sans-serif; font-size: 14px; }
-.title { font-size: 24px; font-weight: 500; }
+.title { font-size: 14px; font-weight: 500; }
 .secondary { opacity: 0.8; font-size: 13px; }
 .field-label { font-weight: 500; }
 entry, button { min-height: 28px; border-radius: 6px; box-shadow: none; }
 entry { padding: 4px 12px; }
+.launcher-search { font-size: 24px; padding: 12px; min-height: 36px; }
+.launcher { border: 1px solid alpha(@theme_fg_color, 0.15); }
 entry:focus { border-color: #006BFF; }
 button { background-image: none; padding: 4px 12px; }
 treeview { font-size: 14px; }
-treeview:selected { background-color: #006BFF; color: #FFFFFF; }
+treeview:selected { background-color: alpha(#006BFF, 0.12); color: @theme_fg_color; }
 treeview header button { border-width: 0; font-weight: 400; }
 treeview header button label { color: @theme_fg_color; }
