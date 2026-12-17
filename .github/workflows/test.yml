@@ -1,0 +1,34 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Blood tools
+        env:
+          BFD_VERSION: "0.1.2"
+          BGREP_VERSION: "0.1.7"
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL https://blood-lang.org/install-bfd.sh -o "$RUNNER_TEMP/install-bfd.sh"
+          sh "$RUNNER_TEMP/install-bfd.sh"
+          curl --proto '=https' --tlsv1.2 -fsSL https://blood-lang.org/install-bgrep.sh -o "$RUNNER_TEMP/install-bgrep.sh"
+          sh "$RUNNER_TEMP/install-bgrep.sh"
+      - name: Check dependencies
+        run: python3 super_search.py doctor
+      - name: Test
+        run: python3 -m unittest discover -s tests -v
+      - name: Check installer
+        run: |
+          PREFIX="$RUNNER_TEMP/ssearch" sh install.sh
+          "$RUNNER_TEMP/ssearch/bin/ssearch" doctor
