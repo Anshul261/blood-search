@@ -50,7 +50,7 @@ def label(text="", style=None):
 
 class SearchWindow(Gtk.ApplicationWindow):
     def __init__(self, application, database):
-        super().__init__(application=application, title="Super Search")
+        super().__init__(application=application, title="Blood Search")
         self.database = database
         self.set_default_size(740, 560)
         self.set_size_request(480, 0)
@@ -76,7 +76,7 @@ class SearchWindow(Gtk.ApplicationWindow):
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=20)
         self.add(body)
         header = Gtk.Box(spacing=8)
-        title = label("Super Search", "title")
+        title = label("Blood Search", "title")
         header.pack_start(title, True, True, 0)
         commands_button = Gtk.Button(label="Commands  /")
         commands_button.connect("clicked", lambda _button: self.complete("/"))

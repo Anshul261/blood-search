@@ -38,5 +38,5 @@ jobs:
         run: /usr/bin/python3 packaging/build_deb.py
       - uses: actions/upload-artifact@v4
         with:
-          name: super-search-linux-amd64
+          name: blood-search-linux-amd64
           path: dist/*.deb*

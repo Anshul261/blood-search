@@ -1,4 +1,4 @@
-# Super Search
+# Blood Search
 
 Local file search using [Blood's bfd and bgrep](https://github.com/anomalyco/blood).
 A native Linux desktop app and CLI with a compact SQLite filename index.
@@ -8,15 +8,15 @@ Optional auto-refresh exits after each scan, with no resident watcher.
 
 ## Install the desktop app
 
-Download `super-search_0.3.1_amd64.deb` from
-[the release page](https://github.com/Anshul261/super_search/releases/tag/v0.3.1).
+Download `blood-search_0.4.0_amd64.deb` from
+[the release page](https://github.com/Anshul261/super_search/releases/tag/v0.4.0).
 The package targets Ubuntu 22.04+ and Debian 12+ on x86-64.
 
 ```sh
-sudo apt install ./super-search_0.3.1_amd64.deb
+sudo apt install ./blood-search_0.4.0_amd64.deb
 ```
 
-Open **Super Search** from the applications menu, or run `ssearch app`.
+Open **Blood Search** from the applications menu, or run `blood-search app`.
 The app opens as a centered, floating Spotlight-style launcher. Type to search,
 use the arrow keys to select, and press Enter to open a file. Shift+Enter opens its
 folder, Ctrl+Shift+C copies its path, Ctrl+L focuses search, and Escape closes the

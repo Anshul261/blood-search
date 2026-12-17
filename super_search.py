@@ -11,7 +11,7 @@ import sqlite3
 import sys
 from urllib.parse import quote
 
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 SCHEMA = 2
 
 
@@ -342,7 +342,7 @@ def desktop(args):
 def doctor(_args):
     import subprocess
 
-    print(f"super-search {VERSION}; Python {sys.version.split()[0]}; SQLite {sqlite3.sqlite_version}")
+    print(f"Blood Search {VERSION}; Python {sys.version.split()[0]}; SQLite {sqlite3.sqlite_version}")
     ok = True
     with contextlib.closing(sqlite3.connect(":memory:")) as db:
         db.execute("CREATE VIRTUAL TABLE probe USING fts5(path, tokenize='trigram')")

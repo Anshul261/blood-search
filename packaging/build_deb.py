@@ -73,10 +73,11 @@ def build(output):
         commands = package / "usr/bin"
         commands.mkdir(parents=True)
         (commands / "ssearch").symlink_to("../lib/super-search/super_search.py")
+        (commands / "blood-search").symlink_to("../lib/super-search/super_search.py")
         applications = package / "usr/share/applications"
         applications.mkdir(parents=True)
-        shutil.copy2(ROOT / "packaging/super-search.desktop", applications)
-        docs = package / "usr/share/doc/super-search"
+        shutil.copy2(ROOT / "packaging/super-search.desktop", applications / "blood-search.desktop")
+        docs = package / "usr/share/doc/blood-search"
         docs.mkdir(parents=True)
         for source, target in (("LICENSE", "copyright"), ("README.md", "README.md"),
                                ("assets/Geist-OFL.txt", "Geist-OFL.txt"),
@@ -86,7 +87,8 @@ def build(output):
         control.mkdir()
         installed = sum(path.stat().st_size for path in package.rglob("*") if path.is_file())
         (control / "control").write_text(
-            f"Package: super-search\nVersion: {VERSION}\nArchitecture: amd64\n"
+            f"Package: blood-search\nVersion: {VERSION}\nArchitecture: amd64\n"
+            "Conflicts: super-search\nReplaces: super-search\n"
             "Maintainer: Anshul Raj <Anshul261@users.noreply.github.com>\n"
             "Section: utils\nPriority: optional\n"
             f"Installed-Size: {(installed + 1023) // 1024}\n"
@@ -94,11 +96,11 @@ def build(output):
             "libc6 (>= 2.34), libsqlite3-0 (>= 3.34)\n"
             "Recommends: systemd, dbus-user-session\n"
             "Homepage: https://github.com/Anshul261/super_search\n"
-            "Description: Local file search with a compact filename index\n"
+            "Description: Blood Search, local file search with a compact index\n"
             " Native GTK desktop application and CLI using Blood's bfd and bgrep.\n"
             " Includes optional per-user scheduled refreshes. No cloud service.\n"
         )
-        target = output / f"super-search_{VERSION}_amd64.deb"
+        target = output / f"blood-search_{VERSION}_amd64.deb"
         subprocess.run([
             "dpkg-deb", "--root-owner-group", "-Zxz", "--build", str(package), str(target)
         ], check=True)

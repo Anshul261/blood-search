@@ -31,13 +31,13 @@ def unit_contents(database, minutes):
     ))
     name = unit_name(database)
     service = (
-        "[Unit]\nDescription=Refresh the Super Search filename index\n\n"
+        "[Unit]\nDescription=Refresh the Blood Search filename index\n\n"
         "[Service]\nType=oneshot\n"
         f"ExecStart={command}\n"
         "Nice=10\nIOSchedulingClass=idle\nUMask=0077\nTimeoutStartSec=infinity\n"
     )
     timer = (
-        "[Unit]\nDescription=Refresh Super Search every "
+        "[Unit]\nDescription=Refresh Blood Search every "
         f"{minutes} minutes\n\n[Timer]\nOnStartupSec=2min\n"
         f"OnUnitInactiveSec={minutes}min\nUnit={name}.service\n"
         "AccuracySec=15s\nRandomizedDelaySec=15s\n\n[Install]\nWantedBy=timers.target\n"
