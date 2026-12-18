@@ -12,6 +12,7 @@ import sys
 import threading
 import unittest
 
+import test_labels
 import test_search
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -158,6 +159,7 @@ class NativeSearchTests(test_search.SearchTests):
     def test_real_native_gui(self):
         self.write("invoice.txt")
         self.write("notes.txt")
+        test_labels.ooxml(self.root / "labeled.docx", test_labels.label_info((test_labels.A, test_labels.SITE, 1, 0)))
         self.write(".blood-native-self-test", "Generated test fixture\n")
         self.run_cli("index", self.root)
         result = subprocess.run([UI, "--db", self.db, "app", "--self-test"],
@@ -165,6 +167,7 @@ class NativeSearchTests(test_search.SearchTests):
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
         self.assertIn(b'"passed":true', result.stdout)
         self.assertEqual(len(self.find("fresh.txt")), 1)
+        self.assertEqual(self.run_cli("hide-labeled", "status").stdout, b"on\n")
 
 
 if __name__ == "__main__":

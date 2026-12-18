@@ -96,6 +96,10 @@ Type `/` to browse commands. Tab completes; Enter runs an action.
 | `/refresh` | Refresh the index |
 | `/folders` | Choose roots to index |
 | `/auto on` / `/auto off` | Control five-minute scheduled refresh |
+| `/label` | List sensitivity label IDs; pick one to show its files |
+| `/labeled invoice` | Labeled Office files, optionally matching a query |
+| `/protected` | Encrypted Office files |
+| `/hide on` / `/hide off` | Keep labeled and encrypted files out of normal results |
 | `/help` | Show all commands |
 
 Use `/path /home/me/Documents` or `//home/me/Documents` for an absolute-path query.
@@ -103,6 +107,10 @@ The native launcher uses a 35 ms typing debounce. The displayed query time measu
 execution and result collection, not total keypress-to-display latency.
 
 ![Native Blood Search](docs/screenshots/native-launcher.png)
+
+Office results show their label ID or **Encrypted** before the folder.
+
+![Label notes on Office results](docs/screenshots/native-labels.png)
 
 ## Automatic refresh
 

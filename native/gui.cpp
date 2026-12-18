@@ -27,12 +27,54 @@ const Command commands[] = {
     {"/refresh", "Refresh the filename index now", "/refresh"},
     {"/folders", "Choose which folders to index", "/folders"},
     {"/auto", "Turn scheduled refresh on or off", "/auto "},
+    {"/label", "Find Office files with a sensitivity label ID", "/label "},
+    {"/labeled", "Show Office files with any sensitivity label", "/labeled "},
+    {"/protected", "Show encrypted Office files", "/protected "},
+    {"/hide", "Hide labeled and encrypted files from results", "/hide "},
     {"/help", "Show all commands", "/help"}
 };
 const Command auto_commands[] = {
     {"/auto on", "Refresh every 5 minutes while logged in", "/auto on"},
     {"/auto off", "Stop scheduled refresh", "/auto off"}
 };
+const Command hide_commands[] = {
+    {"/hide on", "Leave labeled and encrypted Office files out of results", "/hide on"},
+    {"/hide off", "Show labeled and encrypted Office files in results", "/hide off"}
+};
+
+// Commands that take text after them complete with a trailing space.
+bool takes_argument(const std::string& token) {
+    for (auto name : {"/name", "/path", "/live", "/auto", "/label", "/labeled", "/protected", "/hide"})
+        if (token == name) return true;
+    return false;
+}
+
+struct Mode {
+    std::string text, label;
+    bool named = false, path = false, live = false, labeled = false, protected_only = false, menu = false;
+    bool filtered() const { return !label.empty() || labeled || protected_only; }
+};
+
+Mode parse_mode(const std::string& query) {
+    Mode mode;
+    if (query.rfind("//", 0) == 0) { mode.text = query.substr(1); return mode; }
+    if (query.rfind("/", 0) != 0) { mode.text = query; return mode; }
+    auto argument = [&](const std::string& prefix, bool& flag, bool required) {
+        if (query == prefix && !required) { flag = true; return true; }
+        if (query.rfind(prefix + " ", 0) != 0) return false;
+        auto rest = query.substr(prefix.size()+1);
+        if (required && rest.empty()) return false;
+        flag = true; mode.text = rest; return true;
+    };
+    if (argument("/name", mode.named, true) || argument("/path", mode.path, true) ||
+        argument("/live", mode.live, true) || argument("/labeled", mode.labeled, false) ||
+        argument("/protected", mode.protected_only, false)) return mode;
+    if (query.rfind("/label ", 0) == 0 && query.size() > 7 && query.find(' ', 7) == std::string::npos) {
+        mode.label = query.substr(7); return mode;
+    }
+    mode.menu = true;
+    return mode;
+}
 
 GtkWidget* label(const std::string& text = "", const char* style = nullptr) {
     auto widget = gtk_label_new(text.c_str());
@@ -189,8 +231,10 @@ struct State : std::enable_shared_from_this<State> {
 
     void show_commands(const std::string& query) {
         command_mode = true;
-        auto begin = query.rfind("/auto ", 0) == 0 ? std::begin(auto_commands) : std::begin(commands);
-        auto end = query.rfind("/auto ", 0) == 0 ? std::end(auto_commands) : std::end(commands);
+        if (query == "/label ") { show_labels(); return; }
+        bool automatic = query.rfind("/auto ", 0) == 0, hiding = query.rfind("/hide ", 0) == 0;
+        auto begin = automatic ? std::begin(auto_commands) : hiding ? std::begin(hide_commands) : std::begin(commands);
+        auto end = automatic ? std::end(auto_commands) : hiding ? std::end(hide_commands) : std::end(commands);
         auto prefix = query;
         while (!prefix.empty() && prefix.back() == ' ') prefix.pop_back();
         for (auto it = begin; it != end; ++it) {
@@ -205,6 +249,23 @@ struct State : std::enable_shared_from_this<State> {
         select(0); fit();
     }
 
+    void show_labels() {
+        LabelSummary summary;
+        try { summary = label_summary(base.database); } catch (const std::exception&) {}
+        for (const auto& label : summary.labels) {
+            auto token = "/label " + label.id.substr(0, 8);
+            auto description = number(label.files) + (label.files == 1 ? " file · " : " files · ") + label.id;
+            GtkTreeIter row;
+            gtk_list_store_append(model, &row);
+            gtk_list_store_set(model, &row, 0, token.c_str(), 1, description.c_str(), 3, token.c_str(), -1);
+        }
+        say(!summary.available ? "No label data yet. Refresh the index with /refresh." :
+            rows() ? "Labels · " + std::to_string(rows()) + " found in " + number(summary.office) + " Office files" :
+            "No labeled files in " + number(summary.office) + " indexed Office files.");
+        gtk_label_set_text(GTK_LABEL(keys), "↑↓ Select    Enter Show files    Esc Close");
+        select(0); fit();
+    }
+
     void changed() {
         if (closed) return;
         limit = 300;
@@ -213,12 +274,7 @@ struct State : std::enable_shared_from_this<State> {
         gtk_list_store_clear(model);
         gtk_widget_hide(more);
         auto query = input();
-        bool named = query.rfind("/name ", 0) == 0 && query.size() > 6;
-        bool path = query.rfind("/path ", 0) == 0 && query.size() > 6;
-        bool live = query.rfind("/live ", 0) == 0 && query.size() > 6;
-        if (query.rfind("/", 0) == 0 && query.rfind("//", 0) != 0 && !named && !path && !live) {
-            show_commands(query); return;
-        }
+        if (parse_mode(query).menu) { show_commands(query); return; }
         command_mode = false;
         gtk_label_set_text(GTK_LABEL(keys), "↑↓ Select    Enter Open    Shift+Enter Folder    Ctrl+Shift+C Copy");
         pending = g_timeout_add(35, [](gpointer pointer) -> gboolean {
@@ -233,12 +289,15 @@ struct State : std::enable_shared_from_this<State> {
         cancel->store(true);
         auto cancelled = cancel = std::make_shared<std::atomic<bool>>(false);
         Options options = base;
-        auto query = input();
-        options.name_only = query.rfind("/name ", 0) == 0;
-        bool live = query.rfind("/live ", 0) == 0;
-        if (query.rfind("//", 0) == 0) query.erase(0, 1);
-        else if (query.rfind("/name ", 0) == 0 || query.rfind("/path ", 0) == 0 || live) query.erase(0, 6);
-        if (query.empty() || !info) {
+        auto mode = parse_mode(input());
+        options.name_only = mode.named;
+        options.label = mode.label;
+        options.labeled = mode.labeled;
+        options.protected_only = mode.protected_only;
+        bool live = mode.live, filtered = mode.filtered();
+        bool hidden = !filtered && !live && info && info->hide_restricted;
+        auto query = mode.text;
+        if ((query.empty() && !filtered) || !info) {
             gtk_list_store_clear(model);
             say(busy ? "Refreshing the index..." : info ? "Type to search." :
                 "Choose folders with /folders to create an index.");
@@ -253,16 +312,19 @@ struct State : std::enable_shared_from_this<State> {
         options.limit = limit+1;
         int requested = limit;
         say("Searching...");
-        struct Result { std::vector<std::string> paths; double elapsed = 0; };
+        struct Result { std::vector<std::string> paths, notes; double elapsed = 0; };
         auto result = std::make_shared<Result>();
         auto self = shared_from_this();
-        work([options, result, cancelled, live] {
+        work([options, result, cancelled, live, requested] {
             auto started = g_get_monotonic_time();
             auto emit = [&](const std::string& path) { result->paths.push_back(path); return true; };
             if (live) blood::live(options, emit, cancelled.get());
             else find(options, emit, cancelled.get());
             result->elapsed = double(g_get_monotonic_time()-started)/1000;
-        }, [self, result, cancelled, requested, live](const std::string& error) {
+            std::vector<std::string> shown(result->paths.begin(),
+                result->paths.begin() + std::min(result->paths.size(), size_t(requested)));
+            try { result->notes = office_notes(options.database, shown); } catch (const std::exception&) {}
+        }, [self, result, cancelled, requested, live, hidden](const std::string& error) {
             if (cancelled->load()) return;
             gtk_list_store_clear(self->model);
             if (!error.empty()) { self->say("Search failed: " + error); self->fit(); return; }
@@ -271,6 +333,7 @@ struct State : std::enable_shared_from_this<State> {
                 auto path = fs::path(raw);
                 auto title = valid_utf8(path.filename().string());
                 auto detail = valid_utf8(path.parent_path().string());
+                if (i < result->notes.size() && !result->notes[i].empty()) detail = result->notes[i] + " · " + detail;
                 auto bytes = g_bytes_new(raw.data(), raw.size());
                 GtkTreeIter row;
                 gtk_list_store_append(self->model, &row);
@@ -282,7 +345,8 @@ struct State : std::enable_shared_from_this<State> {
             if (result->elapsed < .1) duration << "<0.1";
             else duration << std::fixed << std::setprecision(1) << result->elapsed;
             self->say((truncated ? "Showing " + number(requested) : number(result->paths.size())) +
-                      " matches · " + duration.str() + " ms" + (live ? " · Blood bfd live" : ""));
+                      " matches · " + duration.str() + " ms" + (live ? " · Blood bfd live" : "") +
+                      (hidden ? " · labeled files hidden" : ""));
             gtk_widget_set_visible(self->more, truncated);
             self->select(0); self->fit();
         });
@@ -325,6 +389,21 @@ struct State : std::enable_shared_from_this<State> {
                 self->say(enabled ? "Auto-refresh runs every 5 minutes while you are logged in." :
                                    "Auto-refresh disabled.");
             }
+        });
+    }
+
+    void change_hide(bool hide) {
+        if (busy || !info) return;
+        set_busy(true);
+        auto self = shared_from_this();
+        work([self, hide] { set_hide_restricted(self->base.database, hide); },
+             [self, hide](const std::string& error) {
+            self->set_busy(false);
+            if (!error.empty()) { self->say("Could not change the setting: " + error); return; }
+            self->load_info();
+            self->complete("");
+            self->say(hide ? "Labeled and encrypted Office files are hidden. Use /labeled or /protected to find them." :
+                             "Labeled and encrypted Office files are shown in results.");
         });
     }
 
@@ -394,12 +473,13 @@ struct State : std::enable_shared_from_this<State> {
         auto selection = selected();
         auto token = selection.second;
         if (token.empty()) { open_file(); return; }
-        if (token == "/name" || token == "/path" || token == "/live" || token == "/auto") complete(token + " ");
+        if (takes_argument(token) || token.rfind("/label ", 0) == 0) complete(token + (takes_argument(token) ? " " : ""));
         else if (token == "/help") complete("/");
         else if (token == "/folders") choose_folders();
         else if (!info) say("Choose folders with /folders first.");
         else if (token == "/refresh") rebuild();
         else if (token == "/auto on" || token == "/auto off") change_auto(token == "/auto on");
+        else if (token == "/hide on" || token == "/hide off") change_hide(token == "/hide on");
     }
 
     bool key(guint value, GdkModifierType state) {
@@ -436,7 +516,7 @@ struct State : std::enable_shared_from_this<State> {
         if (value == GDK_KEY_Tab && command_mode) {
             auto token = selected().second;
             if (!token.empty()) {
-                complete(token + (token == "/name" || token == "/path" || token == "/live" || token == "/auto" ? " " : ""));
+                complete(token + (takes_argument(token) ? " " : ""));
                 return true;
             }
         }
@@ -625,7 +705,7 @@ gboolean self_test(gpointer) {
                     fs::exists(fs::path(self->info->roots[0])/".blood-native-self-test"),
                     "Native GUI self-test requires a generated fixture marker.");
             self->complete("/");
-            require(self->rows() == 7, "Slash menu must contain seven commands.");
+            require(self->rows() == 11, "Slash menu must contain eleven commands.");
             self->key(GDK_KEY_Tab, GdkModifierType(0));
             require(self->input() == "/name ", "Tab completion failed.");
             int a, b;
@@ -670,7 +750,35 @@ gboolean self_test(gpointer) {
             std::string clipboard = copied ? copied : "";
             g_free(copied);
             require(clipboard == self->selected().first, "Clipboard path differs from selected file.");
-            std::cout << "{\"native_gui_checks\":10,\"passed\":true}\n";
+            self->complete("/labeled");
+            ++test_phase; break;
+        }
+        case 5: {
+            if (self->rows() != 1) break;
+            require(fs::path(self->selected().first).filename() == "labeled.docx", "Wrong labeled result.");
+            GtkTreeIter row;
+            gtk_tree_model_get_iter_first(GTK_TREE_MODEL(self->model), &row);
+            gchar* detail = nullptr;
+            gtk_tree_model_get(GTK_TREE_MODEL(self->model), &row, 1, &detail, -1);
+            std::string note = detail ? detail : "";
+            g_free(detail);
+            require(note.rfind("Label a1a1a1a1 · ", 0) == 0, "Labeled result must show its label ID.");
+            self->complete("/label ");
+            require(self->rows() == 1 && self->selected().second == "/label a1a1a1a1", "Label list is wrong.");
+            self->activate();
+            require(self->input() == "/label a1a1a1a1", "Choosing a label must search for it.");
+            self->complete("/hide on"); self->activate();
+            ++test_phase; break;
+        }
+        case 6:
+            if (self->busy || !self->info->hide_restricted) break;
+            self->complete("labeled");
+            ++test_phase; break;
+        case 7: {
+            std::string status = gtk_label_get_text(GTK_LABEL(self->message));
+            if (status.rfind("0 matches", 0) != 0) break;
+            require(status.find("labeled files hidden") != std::string::npos, "Hidden results must be reported.");
+            std::cout << "{\"native_gui_checks\":17,\"passed\":true}\n";
             gtk_window_close(GTK_WINDOW(self->window));
             return G_SOURCE_REMOVE;
         }

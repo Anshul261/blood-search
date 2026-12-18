@@ -49,6 +49,11 @@ in the desktop environment's keyboard settings after installing the package.
 | `/folders` | Select new roots and index them |
 | `/auto on` | Enable a five-minute refresh timer |
 | `/auto off` | Disable the timer |
+| `/label` | List label IDs with file counts; Enter shows that label's files |
+| `/label a1b2c3d4` | Office files whose label ID starts with `a1b2c3d4` |
+| `/labeled` or `/labeled invoice` | Labeled Office files, optionally matching a query |
+| `/protected` or `/protected invoice` | Encrypted Office files, optionally matching a query |
+| `/hide on` / `/hide off` | Hide or show labeled and encrypted files in normal results |
 | `/help` | Show the command list |
 | `//home/me/Documents` | Search the literal path `/home/me/Documents` |
 
