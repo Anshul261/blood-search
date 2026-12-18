@@ -60,6 +60,30 @@ case-insensitive folding. Indexed `find` uses full Unicode case folding.
 Content search is literal and case-insensitive by default; document extraction
 for PDFs, Office files and images is not included.
 
+## Sensitivity labels
+
+Indexing also reads Microsoft Purview sensitivity labels from Word, Excel and
+PowerPoint files. It reads only label metadata: `docMetadata/LabelInfo.xml`,
+`MSIP_Label_*` custom properties and, for encrypted files, the unencrypted
+`LabelInfo` stream. It never reads document text and never decrypts anything.
+
+```sh
+blood-search labels                       # each label ID with its file count
+blood-search find --label 3f1c2a9e        # files with that label (ID prefix)
+blood-search find --labeled invoice       # labeled files matching "invoice"
+blood-search find --protected             # encrypted Office files
+blood-search hide-labeled on              # keep labeled and encrypted files out of normal results
+blood-search find invoice --all           # include them for one search
+```
+
+Labels are identified by ID, and the first 8 characters are enough for
+`--label`. Files store label names only in the older custom-property format,
+so names are not shown. Unchanged
+files are not read again on refresh. `live` and `text` do not apply the hide
+setting. Office files from before 2007 (`.doc`, `.xls`, `.ppt`) are read
+through their document properties. Legacy `.dot` and `.pot` templates are
+skipped because those extensions usually belong to Graphviz and gettext files.
+
 ## Slash commands
 
 Type `/` to browse commands. Tab completes; Enter runs an action.

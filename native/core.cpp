@@ -273,8 +273,9 @@ Info parse_info(Database& db, const std::string& raw) {
     Info result;
     Statement fields(db, "SELECT json_extract(?,'$.files'),json_extract(?,'$.built_at'),"
                          "json_extract(?,'$.checked_at'),json_extract(?,'$.fingerprint'),"
-                         "json_extract(?,'$.follow'),json_extract(?,'$.scan_warnings')");
-    for (int i = 1; i <= 6; ++i) fields.text(i, raw);
+                         "json_extract(?,'$.follow'),json_extract(?,'$.scan_warnings'),"
+                         "json_extract(?,'$.hide_restricted')");
+    for (int i = 1; i <= 7; ++i) fields.text(i, raw);
     fields.step();
     result.files = fields.integer(0);
     result.built_at = fields.bytes(1);
@@ -282,6 +283,7 @@ Info parse_info(Database& db, const std::string& raw) {
     result.fingerprint = fields.bytes(3);
     result.follow = fields.integer(4);
     result.warnings = fields.integer(5);
+    result.hide_restricted = fields.integer(6);
     for (const auto& property : {"roots", "exclude"}) {
         Statement array(db, std::string("SELECT value FROM json_each(?, '$.") + property + "')");
         array.text(1, raw);
@@ -315,7 +317,8 @@ std::string encode_info(const Info& info) {
         ",\"fingerprint\":" + json_string(info.fingerprint) +
         ",\"follow\":" + (info.follow ? "true" : "false") +
         ",\"exclude\":" + json_array(info.exclude) +
-        ",\"scan_warnings\":" + (info.warnings ? "true" : "false") + "}";
+        ",\"scan_warnings\":" + (info.warnings ? "true" : "false") +
+        ",\"hide_restricted\":" + (info.hide_restricted ? "true" : "false") + "}";
 }
 
 std::string checksum(const std::string& value) {
@@ -418,7 +421,99 @@ std::string candidates(Database& db, const std::string& query) {
     }
     return result;
 }
+
+bool has_table(Database& db, const char* name) {
+    Statement table(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?");
+    table.text(1, name);
+    return table.step();
+}
+
+struct Cached { long long size, mtime; std::string labels; bool encrypted, readable; };
+
+// Label metadata for every indexed Office file. Unchanged files (same size and mtime) reuse the cache.
+std::string refresh_labels(Database& db, Database* cache) {
+    db.exec("CREATE TABLE IF NOT EXISTS office(path BLOB PRIMARY KEY,size INTEGER NOT NULL,"
+            "mtime INTEGER NOT NULL,labels TEXT NOT NULL,encrypted INTEGER NOT NULL,"
+            "readable INTEGER NOT NULL) WITHOUT ROWID");
+    std::unordered_map<std::string, Cached> previous;
+    if (cache && has_table(*cache, "office")) {
+        Statement rows(*cache, "SELECT path,size,mtime,labels,encrypted,readable FROM office");
+        while (rows.step())
+            previous[rows.bytes(0)] = {rows.integer(1), rows.integer(2), rows.bytes(3),
+                                       rows.integer(4) != 0, rows.integer(5) != 0};
+    }
+    db.exec("DELETE FROM office");
+    Statement paths(db, "SELECT path FROM files");
+    Statement insert(db, "INSERT OR REPLACE INTO office VALUES(?,?,?,?,?,?)");
+    long long office = 0, labeled = 0, encrypted = 0, read = 0;
+    std::vector<std::pair<std::string, Cached>> found;
+    std::vector<size_t> pending;
+    while (paths.step()) {
+        check_interrupted();
+        auto path = paths.bytes(0);
+        if (!is_office(path)) continue;
+        struct stat value{};
+        if (stat(path.c_str(), &value) || !S_ISREG(value.st_mode)) continue;
+        long long mtime = value.st_mtim.tv_sec * 1000000000LL + value.st_mtim.tv_nsec;
+        auto hit = previous.find(path);
+        if (hit != previous.end() && hit->second.size == value.st_size && hit->second.mtime == mtime)
+            found.emplace_back(path, hit->second);
+        else {
+            found.emplace_back(path, Cached{value.st_size, mtime, "", false, false});
+            pending.push_back(found.size()-1);
+        }
+    }
+    // The reader runs in its own process so search startup never loads libgsf, and a crash on one
+    // malformed file only marks its batch unreadable.
+    auto reader = (fs::path(executable()).parent_path() / "blood-search-office").string();
+    for (size_t begin = 0; begin < pending.size(); begin += 256) {
+        check_interrupted();
+        size_t end = std::min(pending.size(), begin+256);
+        std::vector<std::string> args{reader};
+        for (size_t i = begin; i < end; ++i) args.push_back(found[pending[i]].first);
+        if (access(reader.c_str(), X_OK)) throw std::runtime_error("Office label reader is missing: " + reader);
+        auto result = run(args, false, 120000);
+        std::istringstream lines(result.output);
+        std::string line;
+        size_t i = begin;
+        for (; result.code == 0 && i < end && std::getline(lines, line); ++i) {
+            auto& entry = found[pending[i]].second;
+            std::istringstream fields(line);
+            int is_encrypted = 0, is_readable = 0;
+            fields >> is_encrypted >> is_readable;
+            entry.encrypted = is_encrypted; entry.readable = is_readable;
+            for (std::string id; fields >> id;) entry.labels += (entry.labels.empty() ? "" : " ") + id;
+        }
+        if (i != end) std::cerr << "Office label reader failed on " << end-begin << " files; marked unreadable.\n";
+        read += end-begin;
+    }
+    for (const auto& [path, entry] : found) {
+        insert.blob(1, path); insert.number(2, entry.size); insert.number(3, entry.mtime);
+        insert.text(4, entry.labels); insert.number(5, entry.encrypted); insert.number(6, entry.readable);
+        insert.step(); insert.reset();
+        labeled += !entry.labels.empty();
+        encrypted += entry.encrypted;
+        ++office;
+    }
+    if (!office) return "";
+    return "Office files: " + std::to_string(office) + " (" + std::to_string(labeled) + " labeled, " +
+           std::to_string(encrypted) + " encrypted, " + std::to_string(read) + " read).\n";
+}
 } // namespace
+
+bool is_office(const std::string& path) {
+    // Legacy .dot and .pot are left out: on most machines they are Graphviz and gettext files.
+    static const std::set<std::string> extensions{
+        "doc", "docm", "docx", "dotm", "dotx", "potm", "potx", "pps", "ppsm", "ppsx",
+        "ppt", "pptm", "pptx", "xls", "xlsb", "xlsm", "xlsx", "xlt", "xltm", "xltx"};
+    auto slash = path.find_last_of('/');
+    auto dot = path.find_last_of('.');
+    if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) return false;
+    std::string extension = path.substr(dot+1);
+    if (extension.size() > 4) return false;
+    for (auto& c : extension) c = g_ascii_tolower(c);
+    return extensions.count(extension) > 0;
+}
 
 void install_signals() {
     struct sigaction action{};
@@ -594,6 +689,7 @@ int index(const Options& options) {
     if (fs::exists(options.database)) saved = read_info(options.database, true);
     Info info;
     info.roots = options.roots.empty() ? saved.roots : options.roots;
+    info.hide_restricted = saved.hide_restricted;
     if (info.roots.empty()) info.roots.push_back(home());
     std::set<std::string> seen;
     std::vector<std::string> roots;
@@ -617,6 +713,7 @@ int index(const Options& options) {
     auto lock_path = options.database.string() + ".lock";
     Lock lock(lock_path);
     Temporary staging(options.database.parent_path());
+    std::string office;
     {
         Database db(staging.path.string(), SQLITE_OPEN_READWRITE);
         db.exec("PRAGMA journal_mode=OFF;PRAGMA synchronous=OFF;PRAGMA cache_size=-8192;"
@@ -671,16 +768,23 @@ int index(const Options& options) {
             Database old(options.database.string(), SQLITE_OPEN_READWRITE);
             old.exec("BEGIN");
             add_gram_counts(old);
+            office = refresh_labels(old, &old);
             {
                 Statement update(old, "UPDATE metadata SET value=?");
                 update.text(1, encode_info(info)); update.step();
             }
             old.exec("COMMIT");
             std::cout << "Checked " << info.files << " paths in " <<
-                double(g_get_monotonic_time()-started)/1e6 << "s. No path changes.\n";
+                double(g_get_monotonic_time()-started)/1e6 << "s. No path changes.\n" << office;
             return 0;
         }
         db.exec("INSERT INTO files(path) SELECT path FROM scanned ORDER BY path");
+        {
+            std::unique_ptr<Database> cache;
+            if (fs::is_regular_file(options.database))
+                cache = std::make_unique<Database>(options.database.string(), SQLITE_OPEN_READONLY);
+            office = refresh_labels(db, cache.get());
+        }
         {
             Statement rows(db, "SELECT id,path FROM files");
             Statement insert(db, "INSERT INTO paths(rowid,search_path) VALUES(?,?)");
@@ -709,27 +813,40 @@ int index(const Options& options) {
     close(fd);
     std::cout << "Indexed " << info.files << " paths in " <<
         double(g_get_monotonic_time()-started)/1e6 << "s. " <<
-        double(fs::file_size(options.database))/1048576 << " MiB.\n";
+        double(fs::file_size(options.database))/1048576 << " MiB.\n" << office;
     if (info.warnings) std::cerr << "Some entries could not be scanned; see bfd's warnings above.\n";
     return 0;
 }
 
 void find(const Options& options, const std::function<bool(const std::string&)>& result,
           const std::atomic<bool>* cancelled) {
+    bool filtered = !options.label.empty() || options.labeled || options.protected_only;
     auto query = fold(options.query);
-    if (query.empty() || query.find('\0') != std::string::npos)
+    if ((query.empty() && !filtered) || query.find('\0') != std::string::npos)
         throw std::runtime_error("Query must be nonempty and contain no NUL bytes.");
     if (!fs::is_regular_file(options.database))
         throw std::runtime_error("No index yet. Run: blood-search index /path/to/files");
     Database db(options.database.string(), SQLITE_OPEN_READONLY);
     validate_schema(db, false);
     db.exec("PRAGMA cache_size=-4096");
+    bool office = has_table(db, "office");
+    if (filtered && !office) throw std::runtime_error("No label data yet. Run: blood-search index");
+    std::string label;
+    for (char c : options.label) if (c != '{' && c != '}') label += g_ascii_tolower(c);
+    std::unordered_set<std::string> hidden;
+    if (!filtered && !options.all && office) {
+        Statement setting(db, "SELECT json_extract(value,'$.hide_restricted') FROM metadata");
+        if (setting.step() && setting.integer(0)) {
+            Statement restricted(db, "SELECT path FROM office WHERE labels<>'' OR encrypted");
+            while (restricted.step()) hidden.insert(restricted.bytes(0));
+        }
+    }
     sqlite3_progress_handler(db.handle, 1000, [](void* pointer) {
         auto flag = static_cast<const std::atomic<bool>*>(pointer);
         return int(interrupted || (flag && flag->load()));
     }, const_cast<std::atomic<bool>*>(cancelled));
-    bool indexed = g_utf8_strlen(query.c_str(), query.size()) >= 3;
-    Statement rows(db, indexed ?
+    bool indexed = !filtered && g_utf8_strlen(query.c_str(), query.size()) >= 3;
+    Statement rows(db, filtered ? "SELECT path,labels,encrypted FROM office ORDER BY path" : indexed ?
         "SELECT f.path FROM paths JOIN files f ON f.id=paths.rowid WHERE paths MATCH ?" :
         "SELECT path FROM files");
     if (indexed) rows.text(1, candidates(db, query));
@@ -743,9 +860,16 @@ void find(const Options& options, const std::function<bool(const std::string&)>&
         check_interrupted();
         if (cancelled && cancelled->load()) return;
         auto raw = rows.bytes(0);
-        if (fold(raw).find(query) == std::string::npos) continue;
+        if (filtered) {
+            auto labels = rows.bytes(1);
+            if (options.labeled && labels.empty()) continue;
+            if (options.protected_only && !rows.integer(2)) continue;
+            if (!label.empty() && (" " + labels).find(" " + label) == std::string::npos) continue;
+        } else if (hidden.count(raw)) continue;
+        if (!query.empty() && fold(raw).find(query) == std::string::npos) continue;
         if (!prefix.empty() && raw.compare(0, prefix.size(), prefix) != 0) continue;
-        if (options.name_only && fold(raw.substr(raw.find_last_of('/')+1)).find(query) == std::string::npos)
+        if (options.name_only && !query.empty() &&
+            fold(raw.substr(raw.find_last_of('/')+1)).find(query) == std::string::npos)
             continue;
         if (!result(raw)) return;
         if (options.limit && ++count >= options.limit) return;
@@ -809,6 +933,76 @@ void live(const Options& options, const std::function<bool(const std::string&)>&
     argv.push_back(nullptr);
     execv(argv[0], argv.data());
     fail_errno("Cannot start bgrep");
+}
+
+LabelSummary label_summary(const fs::path& database) {
+    LabelSummary summary;
+    if (!fs::is_regular_file(database)) return summary;
+    Database db(database.string(), SQLITE_OPEN_READONLY);
+    validate_schema(db, false);
+    if (!has_table(db, "office")) return summary;
+    summary.available = true;
+    std::unordered_map<std::string, long long> counts;
+    Statement rows(db, "SELECT labels,encrypted,readable FROM office");
+    while (rows.step()) {
+        ++summary.office;
+        std::istringstream ids(rows.bytes(0));
+        bool any = false;
+        for (std::string id; ids >> id; any = true) ++counts[id];
+        summary.labeled += any;
+        summary.encrypted += rows.integer(1) != 0;
+        summary.unreadable += rows.integer(2) == 0;
+    }
+    for (const auto& [id, files] : counts) summary.labels.push_back({id, files});
+    std::sort(summary.labels.begin(), summary.labels.end(), [](const LabelCount& a, const LabelCount& b) {
+        return a.files != b.files ? a.files > b.files : a.id < b.id;
+    });
+    return summary;
+}
+
+std::string label_summary_json(const LabelSummary& summary) {
+    std::string labels;
+    for (const auto& label : summary.labels) {
+        if (!labels.empty()) labels += ",";
+        labels += "{\"id\":" + json_string(label.id) + ",\"short\":" + json_string(label.id.substr(0, 8)) +
+                  ",\"files\":" + std::to_string(label.files) + "}";
+    }
+    return "{\"available\":" + std::string(summary.available ? "true" : "false") +
+           ",\"office_files\":" + std::to_string(summary.office) + ",\"labeled\":" + std::to_string(summary.labeled) +
+           ",\"encrypted\":" + std::to_string(summary.encrypted) + ",\"unreadable\":" +
+           std::to_string(summary.unreadable) + ",\"labels\":[" + labels + "]}";
+}
+
+std::vector<std::string> office_notes(const fs::path& database, const std::vector<std::string>& paths) {
+    std::vector<std::string> notes(paths.size());
+    Database db(database.string(), SQLITE_OPEN_READONLY);
+    if (!has_table(db, "office")) return notes;
+    Statement row(db, "SELECT labels,encrypted FROM office WHERE path=?");
+    for (size_t i = 0; i < paths.size(); ++i) {
+        if (!is_office(paths[i])) continue;
+        row.blob(1, paths[i]);
+        if (row.step()) {
+            std::string note = row.integer(1) ? "Encrypted" : "";
+            std::istringstream ids(row.bytes(0));
+            for (std::string id; ids >> id;) note += (note.empty() ? "Label " : " · Label ") + id.substr(0, 8);
+            notes[i] = note;
+        }
+        row.reset();
+    }
+    return notes;
+}
+
+void set_hide_restricted(const fs::path& database, bool hide) {
+    if (!fs::is_regular_file(database))
+        throw std::runtime_error("No index yet. Run: blood-search index /path/to/files");
+    Lock lock(database.string() + ".lock");
+    Database db(database.string(), SQLITE_OPEN_READWRITE);
+    validate_schema(db, false);
+    auto info = parse_info(db, metadata(db));
+    info.hide_restricted = hide;
+    Statement update(db, "UPDATE metadata SET value=?");
+    update.text(1, encode_info(info));
+    update.step();
 }
 
 int doctor() {

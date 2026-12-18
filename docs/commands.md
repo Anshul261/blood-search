@@ -106,6 +106,13 @@ blood-search find -- -draft
 | `--limit N` | Stop after N results; `0`, the default, means unlimited |
 | `-0`, `--null` | NUL-terminated byte-exact paths |
 | `--json` | One JSON object with a `path` field per result |
+| `--label ID` | Only Office files with a sensitivity label whose ID starts with `ID` |
+| `--labeled` | Only Office files with any sensitivity label |
+| `--protected` | Only encrypted Office files |
+| `--all` | Include files hidden by `hide-labeled on` |
+
+With `--label`, `--labeled` or `--protected`, the query is optional. Filters
+combine, so `--labeled --protected` lists labeled files that are also encrypted.
 
 Queries are literal and case-insensitive. They are not glob, regex, fuzzy or
 semantic searches. Unicode case folding is applied. Queries of at least three
@@ -113,6 +120,24 @@ characters use the trigram index; shorter queries scan stored paths.
 
 The CLI preserves unusual filename bytes with `-0`. Terminal output escapes
 non-printable names, while ordinary pipe output is newline-delimited.
+
+## `labels` and `hide-labeled`
+
+```sh
+blood-search labels
+blood-search labels --json
+blood-search hide-labeled on
+blood-search hide-labeled off
+blood-search hide-labeled status
+```
+
+`labels` prints the number of indexed Office files, how many are labeled,
+encrypted or unreadable, and each label ID with its file count. It exits `1`
+when the index has no label data yet; run `index` to add it.
+
+`hide-labeled on` stores a setting in the index. Normal `find` results and the
+launcher then leave out labeled and encrypted Office files. Label filters and
+`--all` still return them. The setting survives refreshes.
 
 ## `text`
 

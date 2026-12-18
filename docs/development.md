@@ -5,14 +5,14 @@
 - C++17 compiler, Make and pkg-config
 - SQLite with FTS5 and the trigram tokenizer
 - Blood `bfd` and `bgrep`
-- GTK 3, GLib, SQLite and Fontconfig development headers
+- GTK 3, GLib, SQLite, Fontconfig and libgsf development headers
 - For headless desktop tests: Xvfb
 - For refresh scheduling: a systemd user session
 
 On Debian/Ubuntu, desktop libraries are available with:
 
 ```sh
-sudo apt install build-essential pkg-config libgtk-3-dev libsqlite3-dev libfontconfig1-dev xvfb
+sudo apt install build-essential pkg-config libgtk-3-dev libsqlite3-dev libfontconfig1-dev libgsf-1-dev gir1.2-gsf-1 xvfb
 ```
 
 Install the native search tools using the official

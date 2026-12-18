@@ -57,7 +57,7 @@ def build(output):
         app = package / "usr/lib/super-search"
         assets = app / "assets"
         assets.mkdir(parents=True)
-        for name in ("blood-search", "blood-search-ui"):
+        for name in ("blood-search", "blood-search-ui", "blood-search-office"):
             shutil.copy2(ROOT / "build/native" / name, app / name)
             (app / name).chmod(0o755)
         for name in ("desktop.css", "Geist.ttf", "Geist-OFL.txt"):
@@ -90,7 +90,7 @@ def build(output):
             "Section: utils\nPriority: optional\n"
             f"Installed-Size: {(installed + 1023) // 1024}\n"
             "Depends: libc6 (>= 2.34), libstdc++6 (>= 11), libgcc-s1, "
-            "libsqlite3-0 (>= 3.34), libfontconfig1, "
+            "libsqlite3-0 (>= 3.34), libfontconfig1, libgsf-1-114, "
             "libgtk-3-0 (>= 3.24) | libgtk-3-0t64 (>= 3.24), "
             "libglib2.0-0 (>= 2.56) | libglib2.0-0t64 (>= 2.56)\n"
             "Recommends: systemd, dbus-user-session\n"

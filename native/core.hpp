@@ -21,6 +21,8 @@ struct Options {
     bool exclusions_set = false, clear_excludes = false;
     bool name_only = false, json = false, null_output = false;
     bool regex = false, case_sensitive = false, binary = false, breakdown = false;
+    std::string label;                        // find: label ID or ID prefix
+    bool labeled = false, protected_only = false, all = false;
     int threads = 0, limit = 0, minutes = 5;
 };
 
@@ -28,7 +30,20 @@ struct Info {
     std::vector<std::string> roots, exclude;
     std::string built_at, checked_at, fingerprint;
     long long files = 0, bytes = 0;
-    bool follow = false, warnings = false;
+    bool follow = false, warnings = false, hide_restricted = false;
+};
+
+// Sensitivity labels read from an Office file's metadata. The document body is never read.
+struct OfficeLabels {
+    std::vector<std::string> ids;             // lowercase label GUIDs without braces
+    bool encrypted = false, readable = true;
+};
+
+struct LabelCount { std::string id; long long files = 0; };
+struct LabelSummary {
+    std::vector<LabelCount> labels;
+    long long office = 0, labeled = 0, encrypted = 0, unreadable = 0;
+    bool available = false;
 };
 
 struct ProcessResult {
@@ -65,6 +80,12 @@ void find(const Options& options, const std::function<bool(const std::string&)>&
 void live(const Options& options, const std::function<bool(const std::string&)>& result,
           const std::atomic<bool>* cancelled = nullptr);
 [[noreturn]] void text_search(const Options& options);
+bool is_office(const std::string& path);
+OfficeLabels read_office_labels(const std::string& path);
+LabelSummary label_summary(const fs::path& database);
+std::string label_summary_json(const LabelSummary& summary);
+std::vector<std::string> office_notes(const fs::path& database, const std::vector<std::string>& paths);
+void set_hide_restricted(const fs::path& database, bool hide);
 int doctor();
 Schedule schedule_status(const fs::path& database);
 void enable_schedule(const fs::path& database, int minutes);

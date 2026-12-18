@@ -36,6 +36,29 @@ int main(int argc, char** argv) {
             return found ? 0 : 1;
         }
         if (command == "text") blood::text_search(options);
+        if (command == "labels") {
+            auto summary = blood::label_summary(options.database);
+            if (options.json) { std::cout << blood::label_summary_json(summary) << "\n"; return 0; }
+            if (!summary.available) {
+                std::cout << "No label data yet. Run: blood-search index\n"; return 1;
+            }
+            std::cout << summary.office << " Office files: " << summary.labeled << " labeled, " <<
+                summary.encrypted << " encrypted, " << summary.unreadable << " unreadable\n";
+            for (const auto& label : summary.labels)
+                std::cout << label.id.substr(0, 8) << "  " << label.files << (label.files == 1 ? " file  " : " files ") <<
+                    " " << label.id << "\n";
+            return 0;
+        }
+        if (command == "hide-labeled") {
+            if (options.action == "status") {
+                std::cout << (blood::read_info(options.database).hide_restricted ? "on" : "off") << "\n";
+                return 0;
+            }
+            blood::set_hide_restricted(options.database, options.action == "on");
+            std::cout << (options.action == "on" ? "Labeled and encrypted Office files are hidden from normal results.\n"
+                                                 : "Labeled and encrypted Office files are shown in normal results.\n");
+            return 0;
+        }
         if (command == "status") { std::cout << blood::status_json(options) << "\n"; return 0; }
         if (command == "doctor") return blood::doctor();
         if (command == "auto-refresh") {

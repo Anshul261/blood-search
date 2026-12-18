@@ -26,6 +26,7 @@ flowchart LR
 | [`native/options.cpp`](../native/options.cpp) | CLI parsing |
 | [`native/cli.cpp`](../native/cli.cpp) | Small compiled CLI; does not load GTK |
 | [`native/gui.cpp`](../native/gui.cpp) | Compiled GTK launcher, slash commands and asynchronous jobs |
+| [`native/labels.cpp`](../native/labels.cpp), [`native/office.cpp`](../native/office.cpp) | `blood-search-office`, the sensitivity label reader built on libgsf |
 | [`packaging/build_deb.py`](../packaging/build_deb.py) | Checksum-verified Blood downloads and Debian packaging |
 | [`demo/`](../demo/) | Generated corpus, real UI recording and video editing |
 | [`windows-preview/`](../windows-preview/) | Separate WPF UI prototype with sample data |
@@ -42,6 +43,15 @@ The current SQLite `user_version` is `2`.
   timestamps, a fingerprint and the scan-warning flag.
 - Native-built indexes add an optional `path_grams` table with term frequencies.
   It cost 20 KiB in the 100,000-file benchmark. Older readers ignore this table.
+- `office(path, size, mtime, labels, encrypted, readable)` holds sensitivity label
+  metadata for each indexed Office file. It is optional: indexes without it still
+  search, and the next `index` adds it.
+
+Label reading runs in a separate `blood-search-office` process that `index`
+starts only for new or changed Office files, 256 files at a time. This keeps
+libgsf out of search startup, and a crash on a malformed file only marks
+that batch unreadable. Metadata locations follow [MS-OFFCRYPTO] 2.6: when
+`LabelInfo` has a label for a tenant, that tenant's custom properties are ignored.
 
 The index stores filenames and paths, not file contents or embeddings. Original
 bytes are preserved in the path table. Searchable text decodes UTF-8 with replacement
