@@ -1,36 +1,47 @@
-# Native demo and comparison methods
+# Demo video and comparison methods
 
-The current demo is **48.8 seconds** and records the compiled Linux v0.5.0 app.
-It retains the red-lit blood-rain opening and adds two separately labelled
-performance comparisons. The v5 cut adds a fuller electronic soundtrack and
-keeps the repository address off the closing screen.
+The current demo (v6) is **30 seconds** long. It records the compiled native app,
+including sensitivity labels, on a generated 100,000-file home folder.
 
-- [X feed export, 1080 × 1350](https://github.com/Anshul261/blood-search/releases/download/v0.5.0/blood-search-demo-portrait-v5.mp4)
-- [Landscape export, 1920 × 1080](https://github.com/Anshul261/blood-search/releases/download/v0.5.0/blood-search-demo-landscape-v5.mp4)
+| Scene | Length | What it shows |
+| --- | ---: | --- |
+| Opening | 2.5 s | Wordmark and tagline |
+| Search | 3.6 s | `invoice`, select, copy the path |
+| Commands | 4.1 s | `/`, Tab completes `/name`, then `proposal` |
+| Live search | 2.8 s | `/live invoice` through Blood's bfd |
+| Labels | 8.2 s | `/protected`, marked results, `/hide on`, the same search again |
+| Proof | 5.2 s | Live-scan medians for Blood Search, fd and GNU find |
+| Outro | 3.6 s | Name and credits |
 
-Both files use H.264, 30 fps, AAC stereo, BT.709 color and MP4 fast start.
-The Blood opening, captions, comparisons and original audio are editorial layers.
-Application footage remains at 1×.
+Outputs: `blood-search-demo-landscape-v6.mp4` (1920 × 1080) and
+`blood-search-demo-portrait-v6.mp4` (1080 × 1350, for the X feed). Both use H.264
+High, 30 fps, AAC stereo, BT.709 color and MP4 fast start.
+
+What changed from v5:
+
+- The whole app window is shown sharp. v5 cropped corners of it and enlarged them
+  about 2.5×. The window is recorded at 540 points wide at 2× and shown at 90%.
+- Results show real-looking home folders (`/home/demo/Work/...`). v5 showed a
+  temporary build path.
+- The app runs in dark mode, with no jagged border and one footer line.
+- The indexed-lookup comparison with the old Python version is no longer shown.
+  It compared the app with itself. The fd and GNU find comparison remains.
+- Key presses that change state (Ctrl+Shift+C, Tab, Enter) appear as captions.
+- The opening is drawn in 2D. The Blender rain from v5 is no longer used.
+
+Application footage plays at 1×. Only the pauses between takes are cut.
 
 ## Background music
 
 The original 96 BPM electronic score combines sustained chords, a repeating
-melody, bass, kick, light percussion and synthesized rain. The beat enters at
-five seconds and drops out for the closing credits. The mix targets -16 LUFS
-with a -1.5 dBTP ceiling and fades out at the end. It uses no third-party samples.
-
-To replace the audio in an existing export while copying its video stream:
-
-```sh
-python3 demo/render.py --format portrait \
-  --rescore dist/demo-v4/blood-search-demo-portrait-v4.mp4
-python3 demo/render.py --format landscape \
-  --rescore dist/demo-v4/blood-search-demo-landscape-v4.mp4
-```
+melody, bass, kick and light percussion. The beat runs from the first app scene
+until the outro. One falling drop sound marks the opening. The mix targets
+-16 LUFS with a -1.5 dBTP ceiling. It uses no third-party samples.
 
 ## Indexed lookup
 
-This is the published native-vs-Python application benchmark:
+This is the published native-vs-Python application benchmark. The v6 video no
+longer shows it:
 
 | Implementation | Median |
 | --- | ---: |
@@ -81,55 +92,57 @@ These are warm synthetic-fixture measurements, not universal or cold-disk claims
 
 ## Native recording
 
-[`record_native.py`](../demo/record_native.py) launches the compiled app in an
-isolated Xvfb display and sends real X11 keyboard/mouse events through xdotool.
-Python drives the recording, not the application.
+[`corpus.py`](../demo/corpus.py) builds the generated home folder: 8 named text
+and Office files, 3 encrypted Office files (one also labeled), 1 labeled `.docx`
+and filler, 100,000 files in all. The Office files are written with the same
+generators as `tests/test_labels.py`. The label ID is made up.
 
-The recording verifies:
+[`record_native.py`](../demo/record_native.py) launches the compiled app on an
+isolated Xvfb display and sends real X11 key events through xdotool.
+Python drives the recording, not the application. Before recording it checks
+that the index holds 100,000 files and that `find --protected`, `find --labeled`
+and `find review` return 3, 2 and 4 paths.
 
-- Search results selected in the UI can be copied to the clipboard.
-- Tab-completed `/name` queries preserve the command prefix.
-- `/live` runs the Blood-backed native path.
-- `/auto on` enables a real fixture-specific systemd user timer.
-- `/refresh` updates the index after a generated handoff file is created.
-- The new file can be found and copied from the UI.
+During the recording it checks:
 
-The temporary timer is disabled afterward. The data contains no personal files.
-The app's displayed query duration excludes its typing debounce and painting;
-the benchmark cards measure separate fresh CLI launches.
+- The selected invoice and proposal paths reach the clipboard.
+- After `/hide on`, `hide-labeled status` is on and `find review` returns 2 paths.
+
+FFmpeg uses wall-clock timestamps and constant-rate output, so a slow frame is
+repeated instead of shifting later footage. The recorder reads the time of the
+first captured frame from FFmpeg's log and stores where event time 0 falls in the
+video (`event_zero_in_video`). The renderer uses that offset, so captions line up
+with the footage.
+
+The app's displayed query duration excludes its typing delay and painting.
+The proof scene uses separate fresh CLI launches from `docs/live-comparison.json`.
 
 ## Reproduce
 
-Install the normal app dependencies, Xvfb, xdotool, FFmpeg, Python GI bindings,
-Pillow and NumPy. Obtain fd 10.5.2 from
-[its official release](https://github.com/sharkdp/fd/releases/tag/v10.5.2).
-Use a running systemd user session for the refresh scene.
+The recording runs in a container built from the dev image plus FFmpeg and xdotool.
+The renderer runs anywhere with Python 3, Pillow, NumPy, FFmpeg and the Geist font
+in `assets/`.
 
 ```sh
-dpkg-deb -x dist/blood-search_0.5.0_amd64.deb dist/demo-native-app
+make -C native
+docker run --rm -u "$(id -u):$(id -g)" \
+  --tmpfs /home/demo:uid=$(id -u),gid=$(id -g),size=2g,exec -e HOME=/home/demo \
+  -e GDK_SCALE=2 -e GTK_THEME=Adwaita:dark -e NO_AT_BRIDGE=1 \
+  -v "$PWD:/src" -w /src -v "$(command -v bfd):/usr/local/bin/bfd:ro" \
+  -v "$(command -v bgrep):/usr/local/bin/bgrep:ro" IMAGE \
+  xvfb-run -a -s '-screen 0 1920x1440x24' python3 demo/record_native.py
 
-python3 benchmarks/compare_tools.py \
-  --native "$PWD/dist/demo-native-app/usr/lib/super-search/blood-search" \
-  --fd /path/to/fd-10.5.2 \
-  --output docs/live-comparison.json
-
-GDK_SCALE=2 GTK_THEME=Adwaita xvfb-run -a \
-  -s '-screen 0 1920x1440x24' \
-  python3 demo/record_native.py \
-  --native "$PWD/dist/demo-native-app/usr/lib/super-search/blood-search"
-
-blender -b --factory-startup --python demo/blood_rain.py -- \
-  --output /tmp/blood-rain-render
-
-python3 demo/render.py --format portrait --rain-dir /tmp/blood-rain-render
-python3 demo/render.py --format landscape --rain-dir /tmp/blood-rain-render
+python3 demo/render.py --format landscape --stills   # storyboard check
+python3 demo/render.py --format landscape
+python3 demo/render.py --format portrait
 ```
 
-Outputs go to `dist/demo-v5`. Rendered rain uses Blender 4.5 with OptiX or CUDA.
-The renderer reads indexed measurements from `docs/native-measurements.json` and
-live-scan measurements from `docs/live-comparison.json`.
+`IMAGE` needs the packages listed in [development](development.md), plus
+`ffmpeg` and `xdotool`. Outputs go to `dist/demo-v6`. To refresh the fd and GNU
+find numbers, run `benchmarks/compare_tools.py` as described above.
 
-The earlier Python-based video is retained under [historical demo notes](demo-v2.md).
+The earlier videos are described in [historical demo notes](demo-v2.md); the v5
+sources are in the `v0.5.0` tag.
 
 ## X attribution
 

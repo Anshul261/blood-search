@@ -83,6 +83,7 @@ GDK_SCALE=2 GTK_THEME=Adwaita xvfb-run -a \
   -s '-screen 0 1920x1440x24' \
   .venv/bin/python demo/record.py
 
+# blood_rain.py was removed in v6; check out the v0.5.0 tag to run this.
 blender -b --factory-startup --python demo/blood_rain.py -- \
   --output /tmp/blood-rain-render
 
