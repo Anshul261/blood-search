@@ -1,0 +1,164 @@
+/// `blood-search`: finds files by name, by text and by sensitivity label.
+namespace search
+
+pub fn main() -> u8 needs { std.sys.Host } { provide { engine.Sqlite, engine.Posix } { start() } }
+
+priv fn start() -> u8 needs { engine.Sqlite, engine.Posix, std.sys.Host } {
+    engine.private_files()
+    let args: Vec<Vec<u8>> = []
+    for arg in std.os.args_bytes() { args.push(arg.view_of().to_vec()) }
+    try { run_command(parse(args)?)? } catch {
+        engine.Failure { message } => {
+            std.sys.Stdio.eprintln("blood-search: ${message}")
+            if engine.interrupted() { 130 } else { 2 }
+        }
+        e => {
+            std.sys.Stdio.eprintln("blood-search: ${e}")
+            2
+        }
+    }
+}
+
+priv fn run_command(o: Options) -> u8 needs { engine.Sqlite, engine.Posix, std.sys.Host } fails { engine.Failure, std.sys.IoError } {
+    match o.command {
+        "version" => { std.sys.Stdio.write_out("${VERSION}\n")? }
+        "help" => { std.sys.Stdio.write_out(usage(o.action))? }
+        "index" => {
+            engine.hold_signals()
+            let keep = o.exclude.is_empty() && !o.clear_excludes
+            engine.index(engine.IndexRequest {
+                database: o.database.clone()
+                roots: o.roots.clone()
+                exclude: if keep { .None } else { .Some(o.exclude.clone()) }
+                follow: o.follow
+                threads: o.threads
+            })?
+            engine.migrate_schedule(o.database)?
+        }
+        "find" => { return find(o)? }
+        "live" => { return live(o)? }
+        "text" => { engine.text_search(live_request(o))? }
+        "labels" => { return labels(o)? }
+        "hide-labeled" => { hide_labeled(o)? }
+        "status" => { std.sys.Stdio.write_out("${engine.display(engine.status_json(o.database, o.breakdown)?)}\n")? }
+        "doctor" => { return doctor()? }
+        "auto-refresh" => { auto_refresh(o)? }
+        _ => {
+            let launcher = engine.sibling("blood-search-ui")?
+            engine.exec([launcher, std.bytes.of_str("--db"), o.database.clone(), std.bytes.of_str("app")])?
+        }
+    }
+    0
+}
+
+priv fn results(o: Options) -> engine.Results needs { std.sys.Stdio } {
+    let format: engine.Format = if o.json { .Json } else if o.nul { .Nul } else if std.sys.Stdio.is_tty(1) { .Terminal } else { .Lines }
+    engine.Results { format, limit: o.limit }
+}
+
+priv fn find(o: Options) -> u8 needs { engine.Sqlite, engine.Posix, std.sys.Host } fails { engine.Failure, std.sys.IoError } {
+    let out = results(o)
+    let request = engine.FindRequest {
+        database: o.database.clone()
+        query: o.query.clone() ?? []
+        under: o.under.clone()
+        name_only: o.name_only
+        label: o.label.clone()
+        labeled: o.labeled
+        protected_only: o.protected_only
+        all: o.all
+    }
+    engine.find(request, mut out)?
+    out.flush()?
+    if out.count > 0 { 0 } else { 1 }
+}
+
+priv fn live_request(o: Options) -> engine.LiveRequest {
+    engine.LiveRequest {
+        query: o.query.clone() ?? []
+        roots: o.roots.clone()
+        exclude: o.exclude.clone()
+        globs: o.globs.clone()
+        name_only: o.name_only
+        regex: o.regex
+        case_sensitive: o.case_sensitive
+        follow: o.follow ?? false
+        binary: o.binary
+        json: o.json
+        threads: o.threads
+    }
+}
+
+priv fn live(o: Options) -> u8 needs { engine.Posix, std.sys.Host } fails { engine.Failure, std.sys.IoError } {
+    // `bfd` runs in its own process group, so this program has to stop it.
+    engine.hold_signals()
+    let out = results(o)
+    engine.live(live_request(o), mut out)?
+    out.flush()?
+    if out.count > 0 { 0 } else { 1 }
+}
+
+priv fn labels(o: Options) -> u8 needs { engine.Sqlite, std.sys.Host } fails { engine.Failure, std.sys.IoError } {
+    let summary = engine.label_summary(o.database)?
+    if o.json {
+        std.sys.Stdio.write_out("${summary.json()}\n")?
+        return 0
+    }
+    if !summary.available {
+        std.sys.Stdio.write_out("No label data yet. Run: blood-search index\n")?
+        return 1
+    }
+    let out = "${summary.office} Office files: ${summary.labeled} labeled, ${summary.encrypted} encrypted, ${summary.unreadable} unreadable\n"
+    for label in summary.labels {
+        let files = if label.files == 1 { "file " } else { "files" }
+        out.push("${label.id[..8]}  ${label.files} ${files}  ${label.id}\n")
+    }
+    std.sys.Stdio.write_out(out)?
+    0
+}
+
+priv fn hide_labeled(o: Options) needs { engine.Sqlite, std.sys.Host } fails { engine.Failure, std.sys.IoError } {
+    if o.action == "status" {
+        let hide = engine.read_info(o.database, false)?.hide_restricted
+        std.sys.Stdio.write_out(if hide { "on\n" } else { "off\n" })?
+        return
+    }
+    let hide = o.action == "on"
+    engine.set_hide_restricted(o.database, hide)?
+    std.sys.Stdio.write_out("Labeled and encrypted Office files are ${if hide { "hidden from" } else { "shown in" }} normal results.\n")?
+}
+
+priv fn doctor() -> u8 needs { engine.Sqlite, engine.Posix, std.sys.Host } fails { engine.Failure, std.sys.IoError } {
+    std.sys.Stdio.write_out("Blood Search ${VERSION} native; SQLite ${engine.sqlite_version()}\n")?
+    engine.probe()?
+    let ok = true
+    for name in ["bfd", "bgrep"] {
+        try {
+            let path = engine.tool(name)?
+            let outcome = engine.run_checked([path.clone(), std.bytes.of_str("--version")])?
+            std.sys.Stdio.write_out("${engine.display(outcome.output)}  ${engine.display(path)}\n")?
+        } catch {
+            engine.Failure { message } => {
+                std.sys.Stdio.eprintln(message)
+                ok = false
+            }
+            _ => ?
+        }
+    }
+    if ok { 0 } else { 2 }
+}
+
+priv fn auto_refresh(o: Options) needs { engine.Sqlite, engine.Posix, std.sys.Host } fails { engine.Failure, std.sys.IoError } {
+    let said = match o.action {
+        "enable" => {
+            engine.enable_schedule(o.database, o.minutes)?
+            "Auto-refresh enabled every ${o.minutes} minutes."
+        }
+        "disable" => {
+            engine.disable_schedule(o.database)?
+            "Auto-refresh disabled."
+        }
+        _ => engine.display(engine.schedule_status(o.database).json())
+    }
+    std.sys.Stdio.write_out("${said}\n")?
+}

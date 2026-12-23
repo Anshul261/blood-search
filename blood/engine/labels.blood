@@ -1,0 +1,188 @@
+/// The index's table of sensitivity labels, filled by the `blood-search-office` reader.
+namespace engine
+
+// Legacy .dot and .pot are left out: on most machines they are Graphviz and gettext files.
+priv const OFFICE: [str; 20] = ["doc", "docm", "docx", "dotm", "dotx", "potm", "potx", "pps", "ppsm", "ppsx", "ppt", "pptm", "pptx", "xls", "xlsb", "xlsm", "xlsx", "xlt", "xltm", "xltx"]
+
+pub fn is_office(path: [u8]) -> bool {
+    let name = file_name(path)
+    let n = name.len
+    for len in 3u64..=4 {
+        if n <= len || name[n - len - 1] != '.' { continue }
+        for known in OFFICE {
+            if known.len() == len && std.bytes.eq_ignore_ascii_case(name, n - len, n, known) { return true }
+        }
+    }
+    false
+}
+
+pub struct Labeled {
+    path: Vec<u8>
+    size: i64
+    mtime: i64
+    /// Label IDs separated by spaces.
+    labels: str
+    encrypted: bool
+    readable: bool
+}
+
+/// Brings label data in `db` up to date and says what it found. Files whose size and time match
+/// `cached` are not read again.
+pub fn refresh_labels(db: Database, cached: Map<Vec<u8>, Labeled>) -> str needs { Sqlite, Posix, std.sys.Host } fails { Failure } {
+    db.exec("CREATE TABLE IF NOT EXISTS office(path BLOB PRIMARY KEY,size INTEGER NOT NULL,mtime INTEGER NOT NULL,labels TEXT NOT NULL,encrypted INTEGER NOT NULL,readable INTEGER NOT NULL) WITHOUT ROWID;DELETE FROM office")?
+    let found: Vec<Labeled> = []
+    let pending: Vec<u64> = []
+    let paths = db.prepare("SELECT path FROM files")?
+    defer Statement.close(move paths)
+    let path = std.bytes.Bytes.new()
+    while paths.step()? {
+        paths.read(0, mut path)
+        if !is_office(path) { continue }
+        check_interrupted()?
+        let status = try std.sys.Fs.stat_follow_os(os(path))
+        let .Ok(stat) = status else { continue }
+        if stat.kind != std.sys.FileKind.File { continue }
+        let entry = Labeled { path: path.view_of().to_vec(), size: stat.len.to_i64(), mtime: stat.modified.ns, labels: "", encrypted: false, readable: false }
+        if cached.get_view(entry.path) is .Some(old) && old.size == entry.size && old.mtime == entry.mtime {
+            entry.labels = old.labels.clone()
+            entry.encrypted = old.encrypted
+            entry.readable = old.readable
+        } else {
+            pending.push(found.len())
+        }
+        found.push(entry)
+    }
+    let from: u64 = 0
+    while from < pending.len() {
+        let to = std.num.min(pending.len(), from + 256)
+        read_batch(mut found, pending.view_of()[from..to])?
+        from = to
+    }
+    let insert = db.prepare("INSERT OR REPLACE INTO office VALUES(?,?,?,?,?,?)")?
+    defer Statement.close(move insert)
+    let labeled: u64 = 0
+    let encrypted: u64 = 0
+    for entry in found {
+        insert.blob(1, entry.path)?
+        insert.number(2, entry.size)?
+        insert.number(3, entry.mtime)?
+        insert.text(4, entry.labels)?
+        insert.number(5, if entry.encrypted { 1 } else { 0 })?
+        insert.number(6, if entry.readable { 1 } else { 0 })?
+        insert.run()?
+        if !entry.labels.is_empty() { labeled += 1 }
+        if entry.encrypted { encrypted += 1 }
+    }
+    if found.is_empty() { return "" }
+    "Office files: ${found.len()} (${labeled} labeled, ${encrypted} encrypted, ${pending.len()} read).\n"
+}
+
+/// The reader runs in its own process, so a crash on one malformed file only marks its batch
+/// unreadable.
+priv fn read_batch(mut found: Vec<Labeled>, batch: [u64]) needs { Posix, std.sys.Host } fails { Failure } {
+    let reader = sibling("blood-search-office")?
+    if !runnable(reader) { fail Failure { message: "Office label reader is missing: ${display(reader)}" } }
+    let argv: Vec<Vec<u8>> = [reader]
+    for i in batch { argv.push(found[i].path.clone()) }
+    let outcome = run(argv, 120000)?
+    let done: u64 = 0
+    if outcome.code == 0 {
+        for line in display(outcome.output).lines() {
+            if done == batch.len || line.len() < 3 { break }
+            let i = batch[done]
+            found[i].encrypted = line.byte(0) == '1'
+            found[i].readable = line.byte(2) == '1'
+            found[i].labels = if line.len() > 4 { line[4..].clone() } else { "" }
+            done += 1
+        }
+    }
+    if done != batch.len { std.sys.Stdio.eprintln("Office label reader failed on ${batch.len} files; marked unreadable.") }
+}
+
+pub fn cached_labels(db: Database) -> Map<Vec<u8>, Labeled> needs { Sqlite } fails { Failure } {
+    let out: Map<Vec<u8>, Labeled> = Map.new()
+    if !db.has_table("office")? { return out }
+    let rows = db.prepare("SELECT path,size,mtime,labels,encrypted,readable FROM office")?
+    defer Statement.close(move rows)
+    while rows.step()? {
+        let path = rows.bytes(0)
+        out.insert(path.clone(), Labeled { path, size: rows.integer(1), mtime: rows.integer(2), labels: rows.string(3), encrypted: rows.integer(4) != 0, readable: rows.integer(5) != 0 })
+    }
+    out
+}
+
+pub struct LabelCount { id: str, files: u64 }
+
+pub struct LabelSummary {
+    labels: Vec<LabelCount> = []
+    office: u64 = 0
+    labeled: u64 = 0
+    encrypted: u64 = 0
+    unreadable: u64 = 0
+    available: bool = false
+}
+
+pub fn label_summary(path: [u8]) -> LabelSummary needs { Sqlite, std.sys.Fs } fails { Failure } {
+    let out = LabelSummary {}
+    if !is_file(path) { return out }
+    let db = open_index(path, .Read, false)?
+    defer Database.close(move db)
+    if !db.has_table("office")? { return out }
+    out.available = true
+    let counts: Map<str, u64> = Map.new()
+    let rows = db.prepare("SELECT labels,encrypted,readable FROM office")?
+    defer Statement.close(move rows)
+    while rows.step()? {
+        out.office += 1
+        let labels = rows.string(0)
+        if !labels.is_empty() {
+            out.labeled += 1
+            for id in labels.split(" ") { counts.insert(id.clone(), (counts.get(id) ?? 0) + 1) }
+        }
+        if rows.integer(1) != 0 { out.encrypted += 1 }
+        if rows.integer(2) == 0 { out.unreadable += 1 }
+    }
+    for id in counts.keys_view() { out.labels.push(LabelCount { id: id.clone(), files: counts.get(id) ?? 0 }) }
+    out.labels.sort_by() { (a: LabelCount, b: LabelCount) -> Ordering => if a.files != b.files { b.files.cmp(a.files) } else { a.id.cmp(b.id) } }
+    out
+}
+
+pub fn LabelSummary.json(s: LabelSummary) -> str {
+    let out = "{\"available\":${s.available},\"office_files\":${s.office},\"labeled\":${s.labeled},\"encrypted\":${s.encrypted},\"unreadable\":${s.unreadable},\"labels\":["
+    for i in 0u64..s.labels.len() {
+        let label = s.labels[i]
+        if i > 0 { out.push(",") }
+        out.push("{\"id\":\"${label.id}\",\"short\":\"${label.id[..8]}\",\"files\":${label.files}}")
+    }
+    out.push("]}")
+    out
+}
+
+/// A short note such as `Encrypted · Label a1a1a1a1` for each path, empty for ordinary files.
+pub fn office_notes(database: [u8], paths: [Vec<u8>]) -> Vec<str> needs { Sqlite, std.sys.Fs } fails { Failure } {
+    let out: Vec<str> = []
+    let db = open_index(database, .Read, false)?
+    defer Database.close(move db)
+    if !db.has_table("office")? { return out }
+    let row = db.prepare("SELECT labels,encrypted FROM office WHERE path=?")?
+    defer Statement.close(move row)
+    for path in paths {
+        let note = ""
+        if is_office(path) {
+            row.blob(1, path)?
+            if row.step()? {
+                if row.integer(1) != 0 { note.push("Encrypted") }
+                let labels = row.string(0)
+                if !labels.is_empty() {
+                    for id in labels.split(" ") {
+                        if !note.is_empty() { note.push(" · ") }
+                        note.push("Label ${id[..8]}")
+                    }
+                }
+            }
+            row.reset()
+        }
+        out.push(note)
+    }
+    out
+}

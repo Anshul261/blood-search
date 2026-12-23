@@ -1,0 +1,7 @@
+/// `blood-search`: the command line program.
+Package {
+    name: "search"
+    entry: "search.main"
+    deps: [Dep { name: "engine", allow_ffi: true }]
+    ffi: Ffi {}
+}

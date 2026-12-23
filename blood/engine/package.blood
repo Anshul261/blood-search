@@ -1,0 +1,15 @@
+/// The search engine: index, find, live search, sensitivity labels and scheduled refresh.
+/// SQLite is the system C library: its FTS5 trigram index has no Blood equivalent yet, and
+/// indexes made by earlier versions must keep working.
+Package {
+    name: "engine"
+    ffi: Ffi {
+        symbols: [
+            "sqlite3_*", "engine_*", "memcpy", "sigprocmask", "sigpending", "umask", "pipe2", "poll",
+            "read", "pread", "close", "waitpid", "kill", "memfd_create", "mkstemps", "realpath",
+            "getcwd", "readlink", "access", "execv", "posix_spawnp", "posix_spawn_file_actions_*",
+            "posix_spawnattr_*",
+        ]
+        linux: Link { libs: ["sqlite3"] }
+    }
+}

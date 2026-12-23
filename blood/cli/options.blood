@@ -1,0 +1,221 @@
+/// Reads the command line.
+namespace search
+
+pub struct Options {
+    command: str = ""
+    /// What `auto-refresh` or `hide-labeled` should do, or the command `help` is about.
+    action: str = ""
+    database: Vec<u8>
+    query: Option<Vec<u8>> = .None
+    roots: Vec<Vec<u8>> = []
+    exclude: Vec<Vec<u8>> = []
+    clear_excludes: bool = false
+    globs: Vec<Vec<u8>> = []
+    under: Vec<u8> = []
+    label: str = ""
+    labeled: bool = false
+    protected_only: bool = false
+    all: bool = false
+    name_only: bool = false
+    nul: bool = false
+    json: bool = false
+    regex: bool = false
+    case_sensitive: bool = false
+    binary: bool = false
+    breakdown: bool = false
+    follow: Option<bool> = .None
+    threads: u64 = 0
+    limit: u64 = 0
+    minutes: u64 = 5
+}
+
+/// Every option, the commands that take it, and whether a value follows.
+struct Flag { name: str, commands: str, valued: bool = false }
+
+priv const FLAGS: [Flag; 21] = [
+    Flag { name: "--threads", commands: "index text live", valued: true },
+    Flag { name: "--follow", commands: "index text live" },
+    Flag { name: "--no-follow", commands: "index" },
+    Flag { name: "--exclude", commands: "index live", valued: true },
+    Flag { name: "--clear-excludes", commands: "index" },
+    Flag { name: "--limit", commands: "find live", valued: true },
+    Flag { name: "--under", commands: "find", valued: true },
+    Flag { name: "--label", commands: "find", valued: true },
+    Flag { name: "--labeled", commands: "find" },
+    Flag { name: "--protected", commands: "find" },
+    Flag { name: "--all", commands: "find" },
+    Flag { name: "--name", commands: "find live" },
+    Flag { name: "-0", commands: "find live" },
+    Flag { name: "--null", commands: "find live" },
+    Flag { name: "--json", commands: "find text live labels" },
+    Flag { name: "--regex", commands: "text live" },
+    Flag { name: "--case-sensitive", commands: "text live" },
+    Flag { name: "--binary", commands: "text" },
+    Flag { name: "--glob", commands: "text", valued: true },
+    Flag { name: "--breakdown", commands: "status" },
+    Flag { name: "--minutes", commands: "auto-refresh", valued: true },
+]
+
+priv const COMMANDS: str = "index find live text status doctor auto-refresh app labels hide-labeled"
+
+priv fn listed(words: str, word: str) -> bool {
+    for known in words.split(" ") { if known == word { return true } }
+    false
+}
+
+priv fn refuse(message: str) -> engine.Failure { engine.Failure { message: message.clone() } }
+
+priv fn integer(value: [u8]) -> u64 fails { engine.Failure } {
+    let text = engine.display(value)
+    let n = std.num.parse_u64(text) ?? std.u64.MAX
+    if n > 2147483647 || text.starts_with("+") { fail refuse("Expected an integer zero or greater: ${text}") }
+    n
+}
+
+pub fn parse(args: [Vec<u8>]) -> Options needs { engine.Posix, std.sys.Env } fails { engine.Failure } {
+    let o = Options { database: engine.default_database()? }
+    let literal = false
+    let i: u64 = 0
+    while i < args.len {
+        let arg = args[i].view_of()
+        i += 1
+        let option = !literal && arg.len > 0 && arg[0] == '-'
+        let long = option && engine.starts_with(arg, "--")
+        let equals = if long { std.bytes.find_byte(arg, 0, arg.len, '=') } else { arg.len }
+        let name = engine.display(arg[..equals])
+        if option && (name == "-h" || name == "--help") {
+            o.action = o.command.clone()
+            o.command = "help"
+            return o
+        }
+        if option && name == "--" && equals == arg.len && !o.command.is_empty() { literal = true; continue }
+        // The value after `=`, or the next argument.
+        let valued = option && takes_value(name)
+        let value: Vec<u8> = []
+        if valued {
+            if equals < arg.len {
+                value = arg[equals + 1..].to_vec()
+            } else if i < args.len {
+                value = args[i].clone()
+                i += 1
+            } else {
+                fail refuse("Missing argument for ${name}")
+            }
+        }
+        if o.command.is_empty() {
+            if name == "--db" {
+                o.database = engine.absolute(value)?
+            } else if name == "--version" {
+                o.command = "version"
+            } else if listed(COMMANDS, name) {
+                o.command = name
+            } else {
+                fail refuse("Unknown command: ${name}")
+            }
+            continue
+        }
+        if option {
+            if !accepts(o.command, name) { fail refuse("Unknown option for ${o.command}: ${name}") }
+            if !valued && equals < arg.len { fail refuse("${name} does not accept a value.") }
+            o.set(name, move value)?
+        } else if o.query is .None && listed("find text live", o.command) {
+            o.query = .Some(arg.to_vec())
+        } else if listed("index text live", o.command) {
+            o.roots.push(arg.to_vec())
+        } else if o.action.is_empty() && listed("auto-refresh hide-labeled", o.command) {
+            o.action = engine.display(arg)
+        } else {
+            fail refuse("Unexpected argument: ${engine.display(arg)}")
+        }
+    }
+    o.validate()?
+    o
+}
+
+priv fn takes_value(name: str) -> bool {
+    if name == "--db" { return true }
+    for flag in FLAGS { if flag.name == name { return flag.valued } }
+    false
+}
+
+priv fn accepts(command: str, name: str) -> bool {
+    for flag in FLAGS { if flag.name == name { return listed(flag.commands, command) } }
+    false
+}
+
+priv fn Options.set(mut o: Options, name: str, move value: Vec<u8>) fails { engine.Failure } {
+    match name {
+        "--threads" => { o.threads = integer(value)? }
+        "--limit" => { o.limit = integer(value)? }
+        "--minutes" => { o.minutes = integer(value)? }
+        "--exclude" => { o.exclude.push(move value) }
+        "--glob" => { o.globs.push(move value) }
+        "--under" => { o.under = move value }
+        "--label" => { o.label = engine.display(value) }
+        "--follow" => { o.follow = .Some(true) }
+        "--no-follow" => { o.follow = .Some(false) }
+        "--clear-excludes" => { o.clear_excludes = true }
+        "--labeled" => { o.labeled = true }
+        "--protected" => { o.protected_only = true }
+        "--all" => { o.all = true }
+        "--name" => { o.name_only = true }
+        "-0" => { o.nul = true }
+        "--null" => { o.nul = true }
+        "--json" => { o.json = true }
+        "--regex" => { o.regex = true }
+        "--case-sensitive" => { o.case_sensitive = true }
+        "--binary" => { o.binary = true }
+        _ => { o.breakdown = true }
+    }
+}
+
+priv fn Options.validate(o: Options) fails { engine.Failure } {
+    let command = o.command
+    if command.is_empty() { fail refuse("Choose a command. Run blood-search --help.") }
+    let filtered = !o.label.is_empty() || o.labeled || o.protected_only
+    if o.query is .None && (listed("text live", command) || (command == "find" && !filtered)) { fail refuse("A query is required.") }
+    if filtered && o.all { fail refuse("--all only applies to normal searches.") }
+    if command == "hide-labeled" && !listed("on off status", o.action) { fail refuse("Choose hide-labeled on, off or status.") }
+    if command == "auto-refresh" && !listed("enable disable status", o.action) { fail refuse("Choose auto-refresh enable, disable or status.") }
+    if !o.exclude.is_empty() && o.clear_excludes { fail refuse("--exclude and --clear-excludes cannot be combined.") }
+    if o.json && o.nul { fail refuse("--json and --null cannot be combined.") }
+}
+
+pub fn usage(command: str) -> str {
+    let detail = match command {
+        "index" => "
+Options: --threads N, --follow, --no-follow, --exclude GLOB, --clear-excludes
+No roots reuses the saved configuration, or home on the first run.
+"
+        "find" => "
+Options: --name, --under DIR, --limit N, -0/--null, --json
+         --label ID, --labeled, --protected (Office sensitivity labels; QUERY optional)
+         --all (include files hidden by hide-labeled)
+Default limit is 0, meaning all matches. Hidden and ignored files are included.
+ID matches the start of a label GUID, such as the 8-character ID from blood-search labels.
+"
+        "text" => "
+Options: --regex, --case-sensitive, --binary, --follow, --json, --glob GLOB, --threads N
+No roots searches the current directory. Default matching is literal and case-insensitive.
+"
+        "live" => "
+Options: --name, --regex, --case-sensitive, --follow, --exclude GLOB, --threads N,
+         --limit N, -0/--null, --json
+No index needed. Blood bfd performs discovery and matching. No roots means current directory.
+"
+        _ => ""
+    }
+    "Blood Search ${VERSION} native
+Usage: blood-search [--db FILE] COMMAND [OPTIONS]
+  index [ROOT...]       Build or refresh the filename index with Blood bfd
+  find QUERY            Search indexed paths by literal substring
+  live QUERY [ROOT...]  Search the filesystem directly with Blood bfd
+  text QUERY [ROOT...]  Search contents directly with Blood bgrep
+  app                   Open the native GTK launcher
+  status [--breakdown]   Show roots, freshness and index size
+  labels [--json]       List sensitivity labels found in indexed Office files
+  hide-labeled on|off|status  Keep labeled and encrypted files out of normal results
+  doctor                Check SQLite and Blood tools
+  auto-refresh enable|disable|status [--minutes N]
+${detail}"
+}

@@ -1,0 +1,4 @@
+namespace search
+
+/// The same as the `VERSION` file; `make` refuses to build when they differ.
+pub const VERSION: str = "0.5.0"

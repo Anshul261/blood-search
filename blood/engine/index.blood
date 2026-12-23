@@ -1,0 +1,175 @@
+/// Builds and refreshes the filename index.
+namespace engine
+
+pub struct IndexRequest {
+    database: Vec<u8>
+    roots: Vec<Vec<u8>> = []
+    exclude: Option<Vec<Vec<u8>>> = .None
+    follow: Option<bool> = .None
+    threads: u64 = 0
+}
+
+/// Arguments every `bfd` run shares: all files and links, absolute paths, NUL between them.
+priv fn scanner(threads: u64) -> Vec<Vec<u8>> needs { Posix, std.sys.Env } fails { Failure } {
+    let argv: Vec<Vec<u8>> = [tool("bfd")?]
+    argv.append_move(words(["-H", "-I", "-a", "-0", "-t", "f", "-t", "l", "--show-errors", "-c", "never", "-j", "${threads}"]))
+    argv
+}
+
+pub fn index(request: IndexRequest) needs { Sqlite, Posix, std.sys.Host } fails { Failure, std.sys.IoError } {
+    let started = std.sys.Clock.now()
+    let database = request.database.view_of()
+    let exists = std.sys.Fs.exists_os(os(database))?
+    let saved = if exists { read_info(database, true)? } else { Info {} }
+    let info = Info { hide_restricted: saved.hide_restricted }
+    let fresh = !request.roots.is_empty()
+    let wanted: Vec<Vec<u8>> = if fresh { request.roots.clone() } else if saved.roots.is_empty() { [home()?] } else { saved.roots.clone() }
+    for root in wanted {
+        let path = resolved(root)?
+        if !is_directory(path) { fail Failure { message: "Not a readable directory: ${display(path)}" } }
+        if !info.roots.contains(path) { info.roots.push(path) }
+    }
+    info.follow = request.follow ?? (!fresh && saved.follow)
+    if request.exclude is .Some(patterns) { info.exclude = patterns.clone() } else if !fresh { info.exclude = saved.exclude.clone() }
+    let argv = scanner(request.threads)?
+    if info.follow { argv.push(std.bytes.of_str("--follow")) }
+    for pattern in info.exclude {
+        argv.push(std.bytes.of_str("--exclude"))
+        argv.push(pattern.clone())
+    }
+    argv.append_move(words(["--", ""]))
+    argv.append_cloned(info.roots)
+    make_directories(parent(database))?
+    let held = lock(database)?
+    defer std.sys.Fs.close_quiet(move held)
+    let staging = temporary(parent(database), ".index-")?
+    defer remove_quiet(staging)
+    let office = {
+        let db = Database.open(staging, .Write)?
+        defer Database.close(move db)
+        db.exec("PRAGMA journal_mode=OFF;PRAGMA synchronous=OFF;PRAGMA cache_size=-8192;PRAGMA temp_store=FILE;CREATE TABLE files(id INTEGER PRIMARY KEY,path BLOB NOT NULL);CREATE TEMP TABLE scanned(path BLOB PRIMARY KEY) WITHOUT ROWID;CREATE TABLE metadata(value TEXT NOT NULL);CREATE VIRTUAL TABLE paths USING fts5(search_path,content='',columnsize=0,tokenize='trigram case_sensitive 1',detail=none);BEGIN")?
+        let own: Vec<Vec<u8>> = [database.to_vec(), staging.clone(), lock_name(database)]
+        info.warnings = scan(db, argv, own)?
+        fingerprint(db, mut info)?
+        info.checked_at = timestamp()
+        info.built_at = info.checked_at.clone()
+        if info.fingerprint == saved.fingerprint {
+            info.built_at = saved.built_at.clone()
+            let note = touch(database, info)?
+            let took = decimal(std.sys.Clock.now() - started, 1000000000, 3)
+            std.sys.Stdio.write_out("Checked ${info.files} paths in ${took}s. No path changes.\n${note}")?
+            return
+        }
+        db.exec("INSERT INTO files(path) SELECT path FROM scanned ORDER BY path")?
+        let note = refresh_labels(db, previous_labels(database)?)?
+        fill_paths(db)?
+        info.save(db, "INSERT INTO metadata VALUES(?)")?
+        db.exec("INSERT INTO paths(paths) VALUES('optimize')")?
+        add_gram_counts(db)?
+        db.exec("PRAGMA user_version=2;COMMIT;VACUUM")?
+        note
+    }
+    check_interrupted()?
+    publish(staging, database)?
+    let took = decimal(std.sys.Clock.now() - started, 1000000000, 3)
+    let size = decimal(std.sys.Fs.stat_follow_os(os(database))?.len, 1048576, 2)
+    std.sys.Stdio.write_out("Indexed ${info.files} paths in ${took}s. ${size} MiB.\n${office}")?
+    if info.warnings { std.sys.Stdio.eprintln("Some entries could not be scanned; see bfd's warnings above.") }
+}
+
+priv fn lock_name(database: [u8]) -> Vec<u8> {
+    let name = database.to_vec()
+    name.push_bytes(b".lock")
+    name
+}
+
+/// Fills `scanned` from `bfd` and answers whether it reported problems.
+priv fn scan(db: Database, argv: [Vec<u8>], own: Vec<Vec<u8>>) -> bool needs { Sqlite, Posix, std.sys.Host } fails { Failure, std.sys.IoError } {
+    let insert = db.prepare("INSERT OR IGNORE INTO scanned(path) VALUES(?)")?
+    defer Statement.close(move insert)
+    let child = Child.start(argv, 0)?
+    defer Child.close(move child)
+    let pending = std.bytes.Bytes.new()
+    while child.read(mut pending)? {
+        let start: u64 = 0
+        loop {
+            let end = std.bytes.find_byte(pending, start, pending.len(), 0)
+            if end == pending.len() { break }
+            let path = pending.view_range(start, end)
+            if path.len > 0 && !own.any({ mine => std.bytes.eq(mine, path) }) {
+                insert.blob(1, path)?
+                insert.run()?
+            }
+            start = end + 1
+        }
+        pending.consume(start)
+    }
+    let code = child.wait()?
+    let errors = child.error_text()
+    if !errors.is_empty() { std.sys.Stdio.write_err_bytes(errors)? }
+    if code != 0 { fail Failure { message: "bfd exited with ${code}. Previous index kept." } }
+    if !pending.is_empty() { fail Failure { message: "bfd returned an incomplete path record." } }
+    !errors.is_empty()
+}
+
+/// Counts the scanned paths and hashes them, each behind its length.
+priv fn fingerprint(db: Database, mut info: Info) needs { Sqlite, Posix } fails { Failure } {
+    let digest = std.crypto.Sha256.new()
+    let rows = db.prepare("SELECT path FROM scanned ORDER BY path")?
+    defer Statement.close(move rows)
+    let path = std.bytes.Bytes.new()
+    let length = std.bytes.Bytes.new()
+    while rows.step()? {
+        rows.read(0, mut path)
+        length.clear()
+        length.push_u64_be(path.len())
+        digest.update(length)
+        digest.update(path)
+        info.files += 1
+    }
+    check_interrupted()?
+    info.fingerprint = std.enc.hex_str(digest.finish())
+}
+
+/// Records a scan that found the same paths.
+priv fn touch(database: [u8], info: Info) -> str needs { Sqlite, Posix, std.sys.Host } fails { Failure } {
+    let db = open_index(database, .Write, true)?
+    defer Database.close(move db)
+    db.exec("BEGIN")?
+    add_gram_counts(db)?
+    let note = refresh_labels(db, cached_labels(db)?)?
+    info.save(db, "UPDATE metadata SET value=?")?
+    db.exec("COMMIT")?
+    note
+}
+
+priv fn previous_labels(database: [u8]) -> Map<Vec<u8>, Labeled> needs { Sqlite, std.sys.Fs } fails { Failure } {
+    if !is_file(database) { return Map.new() }
+    let db = open_index(database, .Read, true)?
+    defer Database.close(move db)
+    cached_labels(db)?
+}
+
+priv fn fill_paths(db: Database) needs { Sqlite, Posix } fails { Failure } {
+    let rows = db.prepare("SELECT id,path FROM files")?
+    defer Statement.close(move rows)
+    let insert = db.prepare("INSERT INTO paths(rowid,search_path) VALUES(?,?)")?
+    defer Statement.close(move insert)
+    let path = std.bytes.Bytes.new()
+    let folded = std.bytes.Bytes.new()
+    while rows.step()? {
+        rows.read(1, mut path)
+        folded.clear()
+        fold_into(path, mut folded)
+        insert.number(1, rows.integer(0))?
+        insert.text(2, folded)?
+        insert.run()?
+    }
+    check_interrupted()?
+}
+
+/// How many paths hold each three-character piece, so a search can start from the rarest.
+priv fn add_gram_counts(db: Database) needs { Sqlite } fails { Failure } {
+    if db.has_table("path_grams")? { return }
+    db.exec("CREATE VIRTUAL TABLE temp.blood_vocab USING fts5vocab(main,paths,'row');CREATE TABLE path_grams(term TEXT PRIMARY KEY,docs INTEGER NOT NULL) WITHOUT ROWID;INSERT INTO path_grams SELECT term,doc FROM temp.blood_vocab;DROP TABLE temp.blood_vocab;")?
+}

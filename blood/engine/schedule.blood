@@ -1,0 +1,113 @@
+/// Scheduled refresh through a systemd user timer, one per index.
+namespace engine
+
+pub struct Schedule {
+    unit: str
+    available: bool = false
+    enabled: bool = false
+    active: bool = false
+    state: str = "unavailable"
+    error: str = ""
+}
+
+priv fn unit_name(database: [u8]) -> str {
+    "super-search-refresh-${std.enc.hex_str(std.crypto.sha256(database))[..16]}"
+}
+
+priv fn unit_file(name: str) -> Vec<u8> needs { std.sys.Env } fails { Failure } {
+    join(join(base_directory("XDG_CONFIG_HOME", ".config")?, "systemd/user"), name)
+}
+
+priv fn systemctl(arguments: [str]) -> Vec<Vec<u8>> {
+    let argv = words(["systemctl", "--user"])
+    argv.append_move(words(arguments))
+    argv
+}
+
+pub fn schedule_status(database: [u8]) -> Schedule needs { Posix, std.sys.Host } {
+    let status = Schedule { unit: "${unit_name(database)}.timer" }
+    try {
+        let outcome = run(systemctl(["show", status.unit.clone(), "--property=ActiveState,UnitFileState"]), 30000)?
+        status.available = outcome.code == 0
+        for line in display(outcome.output).lines() {
+            if line == "UnitFileState=enabled" { status.enabled = true }
+            if line.starts_with("ActiveState=") { status.state = line[12..].clone() }
+        }
+        status.active = status.state == "active"
+        if outcome.code != 0 { status.error = outcome.errors.clone() }
+    } catch { Failure { message } => { status.error = message.clone() } }
+    status
+}
+
+pub fn Schedule.json(s: Schedule) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"unit\":\"${s.unit}\",\"available\":${s.available},\"enabled\":${s.enabled},\"active\":${s.active},\"state\":")
+    push_json(mut out, s.state)
+    out.push_str(",\"error\":")
+    if s.error.is_empty() { out.push_str("null") } else { push_json(mut out, s.error) }
+    out.push_byte('}')
+    out
+}
+
+/// One word of an `ExecStart` line.
+priv fn push_argument(mut out: std.bytes.Bytes, value: [u8]) fails { Failure } {
+    if !out.is_empty() { out.push_byte(' ') }
+    out.push_byte('"')
+    for i in 0u64..value.len {
+        let c = value[i]
+        if c < 32 || c == 127 { fail Failure { message: "Systemd paths cannot contain control characters." } }
+        if c == '\\' || c == '"' { out.push_byte('\\') }
+        if c == '%' || c == '$' { out.push_byte(c) }
+        out.push_byte(c)
+    }
+    out.push_byte('"')
+}
+
+pub fn enable_schedule(database: [u8], minutes: u64) needs { Sqlite, Posix, std.sys.Host } fails { Failure } {
+    if minutes < 1 || minutes > 1440 { fail Failure { message: "--minutes must be between 1 and 1440." } }
+    let _ = read_info(database, false)?
+    let _ = run_checked(systemctl(["show", "--property=Version"]))?
+    let command = std.bytes.Bytes.new()
+    push_argument(mut command, sibling("blood-search")?)?
+    push_argument(mut command, "--db")?
+    push_argument(mut command, database)?
+    push_argument(mut command, "index")?
+    push_argument(mut command, "--threads")?
+    push_argument(mut command, "2")?
+    let name = unit_name(database)
+    make_directories(parent(unit_file(name)?))?
+    let service = std.bytes.of_str("[Unit]\nDescription=Refresh the Blood Search filename index\n\n[Service]\nType=oneshot\nExecStart=")
+    service.push_bytes(command)
+    service.push_bytes(b"\nNice=10\nIOSchedulingClass=idle\nUMask=0077\nTimeoutStartSec=infinity\n")
+    write_file(unit_file("${name}.service")?, service)?
+    write_file(unit_file("${name}.timer")?, "[Unit]\nDescription=Refresh Blood Search every ${minutes} minutes\n\n[Timer]\nOnStartupSec=2min\nOnUnitInactiveSec=${minutes}min\nUnit=${name}.service\nAccuracySec=15s\nRandomizedDelaySec=15s\n\n[Install]\nWantedBy=timers.target\n")?
+    let _ = run_checked(systemctl(["daemon-reload"]))?
+    let _ = run_checked(systemctl(["enable", "--now", "${name}.timer"]))?
+    let _ = run_checked(systemctl(["restart", "${name}.timer"]))?
+}
+
+pub fn disable_schedule(database: [u8]) needs { Posix, std.sys.Host } fails { Failure } {
+    let name = unit_name(database)
+    let _ = run_checked(systemctl(["disable", "--now", "${name}.timer"]))?
+    let _ = run_checked(systemctl(["stop", "${name}.service"]))?
+    remove_quiet(unit_file("${name}.timer")?)
+    remove_quiet(unit_file("${name}.service")?)
+    let _ = run_checked(systemctl(["daemon-reload"]))?
+}
+
+/// Points a timer made by the old Python version at this program, keeping its interval.
+pub fn migrate_schedule(database: [u8]) needs { Sqlite, Posix, std.sys.Host } fails { Failure } {
+    let name = unit_name(database)
+    let file = unit_file("${name}.service")?
+    let service = std.sys.Fs.read_os(os(file)) catch { std.sys.IoError { .. } => return }
+    if !contains(service, "super_search.py") { return }
+    let status = schedule_status(database)
+    if !status.enabled && !status.active { return }
+    let old = unit_file("${name}.timer")?
+    let timer = display(std.sys.Fs.read_os(os(old)) catch { std.sys.IoError { .. } => std.bytes.of_str("") })
+    let minutes: u64 = 5
+    for line in timer.lines() {
+        if line.starts_with("OnUnitInactiveSec=") && line.ends_with("min") { minutes = std.num.parse_u64(line[18..line.len() - 3]) ?? 5 }
+    }
+    enable_schedule(database, minutes)?
+}

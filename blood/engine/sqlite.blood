@@ -1,0 +1,150 @@
+/// The part of SQLite's C interface this program uses.
+namespace engine
+
+/// A failure with the words shown to the user.
+pub struct Failure { message: str }
+
+pub extern service Sqlite {
+    priv fn open(@ptr path: [u8], @ptr mut db: [u64], flags: i32, vfs: u64) -> i32 = "sqlite3_open_v2"
+    priv fn close(db: u64) -> i32 = "sqlite3_close"
+    priv fn busy_timeout(db: u64, ms: i32) -> i32 = "sqlite3_busy_timeout"
+    priv fn exec(db: u64, @ptr sql: [u8], callback: u64, context: u64, error: u64) -> i32 = "sqlite3_exec"
+    priv fn errmsg(db: u64) -> std.ffi.CStr = "sqlite3_errmsg"
+    priv fn libversion() -> std.ffi.CStr = "sqlite3_libversion"
+    priv fn prepare(db: u64, @ptr sql: [u8], len: i32, @ptr mut stmt: [u64], tail: u64) -> i32 = "sqlite3_prepare_v2"
+    priv fn bind_text(stmt: u64, i: i32, @ptr text: [u8], len: i32, destructor: i64) -> i32 = "sqlite3_bind_text"
+    priv fn bind_blob(stmt: u64, i: i32, @ptr data: [u8], len: i32, destructor: i64) -> i32 = "sqlite3_bind_blob"
+    priv fn bind_int64(stmt: u64, i: i32, value: i64) -> i32 = "sqlite3_bind_int64"
+    priv fn step(stmt: u64) -> i32 = "sqlite3_step"
+    priv fn reset(stmt: u64) -> i32 = "sqlite3_reset"
+    priv fn finalize(stmt: u64) -> i32 = "sqlite3_finalize"
+    priv fn column_blob(stmt: u64, i: i32) -> u64 = "sqlite3_column_blob"
+    priv fn column_bytes(stmt: u64, i: i32) -> i32 = "sqlite3_column_bytes"
+    priv fn column_int64(stmt: u64, i: i32) -> i64 = "sqlite3_column_int64"
+    priv fn progress(db: u64, steps: i32, handler: std.ffi.CFn<fn(u64) -> i32>, context: u64) = "sqlite3_progress_handler"
+    @c_symbol("engine_progress")
+    priv fn progress_handler() -> std.ffi.CFn<fn(u64) -> i32>
+    priv fn copy(@ptr mut to: [u8], from: u64, len: std.ffi.CSize) -> u64 = "memcpy"
+}
+
+pub fn sqlite_version() -> str needs { Sqlite } { Sqlite.libversion().to_str() ?? "unknown" }
+
+@derive(Copy)
+pub enum Access { Read, Write, Create }
+
+pub linear struct Database { priv handle: u64 }
+
+pub linear struct Statement { priv handle: u64, priv db: u64 }
+
+/// Tells SQLite to stop a long operation once the user has asked this program to end.
+@c_fn("engine_progress")
+pub fn on_progress(_context: u64) -> i32 needs { Posix } { if interrupted() { 1 } else { 0 } }
+
+priv fn terminated(b: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(b.len + 1)
+    out.push_bytes(b)
+    out.push_byte(0)
+    out
+}
+
+priv fn message_of(db: u64) -> Failure needs { Sqlite } { Failure { message: Sqlite.errmsg(db).to_str() ?? "SQLite error" } }
+
+pub fn Database.open(path: [u8], access: Access) -> Database needs { Sqlite } fails { Failure } {
+    let flags: i32 = match access { .Read => 1, .Write => 2, .Create => 6 }
+    let handle: [u64; 1] = [0]
+    if Sqlite.open(terminated(path), mut handle, flags, 0) != 0 {
+        let error = if handle[0] != 0 { message_of(handle[0]) } else { Failure { message: "Cannot open SQLite database." } }
+        let _ = Sqlite.close(handle[0])
+        fail error
+    }
+    let _ = Sqlite.busy_timeout(handle[0], 5000)
+    Sqlite.progress(handle[0], 1000, Sqlite.progress_handler(), 0)
+    Database { handle: handle[0] }
+}
+
+pub fn Database.close(move db: Database) needs { Sqlite } {
+    let Database { handle } = move db
+    let _ = Sqlite.close(handle)
+}
+
+pub fn Database.exec(db: Database, sql: str) needs { Sqlite } fails { Failure } {
+    if Sqlite.exec(db.handle, terminated(sql), 0, 0, 0) != 0 { fail message_of(db.handle) }
+}
+
+pub fn Database.prepare(db: Database, sql: str) -> Statement needs { Sqlite } fails { Failure } {
+    let handle: [u64; 1] = [0]
+    if Sqlite.prepare(db.handle, terminated(sql), -1, mut handle, 0) != 0 { fail message_of(db.handle) }
+    Statement { handle: handle[0], db: db.handle }
+}
+
+pub fn Database.has_table(db: Database, name: str) -> bool needs { Sqlite } fails { Failure } {
+    let table = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?")?
+    defer Statement.close(move table)
+    table.text(1, name)?
+    table.step()?
+}
+
+pub fn Statement.close(move s: Statement) needs { Sqlite } {
+    let Statement { handle, .. } = move s
+    let _ = Sqlite.finalize(handle)
+}
+
+/// SQLite copies the bytes (`SQLITE_TRANSIENT`). An empty slice still needs a real address, or
+/// SQLite would store NULL.
+pub fn Statement.text(s: Statement, i: i32, value: [u8]) needs { Sqlite } fails { Failure } {
+    let code = if value.len == 0 { Sqlite.bind_text(s.handle, i, b"\0", 0, -1) } else { Sqlite.bind_text(s.handle, i, value, value.len.to_i32(), -1) }
+    if code != 0 { fail message_of(s.db) }
+}
+
+pub fn Statement.blob(s: Statement, i: i32, value: [u8]) needs { Sqlite } fails { Failure } {
+    let code = if value.len == 0 { Sqlite.bind_blob(s.handle, i, b"\0", 0, -1) } else { Sqlite.bind_blob(s.handle, i, value, value.len.to_i32(), -1) }
+    if code != 0 { fail message_of(s.db) }
+}
+
+pub fn Statement.number(s: Statement, i: i32, value: i64) needs { Sqlite } fails { Failure } {
+    if Sqlite.bind_int64(s.handle, i, value) != 0 { fail message_of(s.db) }
+}
+
+/// Moves to the next row; `false` when there is none.
+pub fn Statement.step(s: Statement) -> bool needs { Sqlite } fails { Failure } {
+    match Sqlite.step(s.handle) {
+        100 => true,
+        101 => false,
+        _ => fail message_of(s.db),
+    }
+}
+
+/// Runs a statement that returns no rows and readies it for the next set of values.
+pub fn Statement.run(s: Statement) needs { Sqlite } fails { Failure } {
+    let _ = s.step()?
+    let _ = Sqlite.reset(s.handle)
+}
+
+pub fn Statement.reset(s: Statement) needs { Sqlite } { let _ = Sqlite.reset(s.handle) }
+
+/// Replaces `out` with the bytes of a column of the current row.
+pub fn Statement.read(s: Statement, column: i32, mut out: std.bytes.Bytes) needs { Sqlite } {
+    let from = Sqlite.column_blob(s.handle, column)
+    let len = Sqlite.column_bytes(s.handle, column).to_u64()
+    out.clear()
+    if len == 0 { return }
+    out.resize(len, 0)
+    let _ = Sqlite.copy(mut out.slice_mut(0, len), from, std.ffi.CSize.from_u64(len))
+}
+
+pub fn Statement.bytes(s: Statement, column: i32) -> Vec<u8> needs { Sqlite } {
+    let out = std.bytes.Bytes.new()
+    s.read(column, mut out)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn Statement.string(s: Statement, column: i32) -> str needs { Sqlite } { std.text.from_utf8_lossy(s.bytes(column)) }
+
+pub fn Statement.integer(s: Statement, column: i32) -> i64 needs { Sqlite } { Sqlite.column_int64(s.handle, column) }
+
+/// Fails unless this SQLite has the parts an index needs.
+pub fn probe() needs { Sqlite } fails { Failure } {
+    let db = Database.open(":memory:", .Create)?
+    defer Database.close(move db)
+    db.exec("CREATE VIRTUAL TABLE probe USING fts5(path,tokenize='trigram');SELECT json_valid('{}')")?
+}

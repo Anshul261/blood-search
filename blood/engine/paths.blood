@@ -1,0 +1,164 @@
+/// Paths as bytes, and where this program keeps its files.
+namespace engine
+
+priv fn os(path: [u8]) -> std.path.OsPath { std.path.OsPath.from_bytes(path) }
+
+pub fn join(directory: [u8], name: str) -> Vec<u8> { os(directory).join_str(name).into_bytes().into_vec() }
+
+pub fn parent(path: [u8]) -> Vec<u8> { if os(path).parent() is .Some(p) { p.to_vec() } else { [] } }
+
+pub fn file_name(path: [u8]) -> [u8] {
+    let at = path.len
+    while at > 0 && path[at - 1] != '/' { at -= 1 }
+    path[at..]
+}
+
+pub fn is_file(path: [u8]) -> bool needs { std.sys.Fs } { kind_is(path, .File) }
+
+pub fn is_directory(path: [u8]) -> bool needs { std.sys.Fs } { kind_is(path, .Dir) }
+
+priv fn kind_is(path: [u8], kind: std.sys.FileKind) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat_follow_os(os(path))?.kind == kind } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn runnable(path: [u8]) -> bool needs { Posix } { Posix.access(terminated(path), 1) == 0 }
+
+/// The bytes before the first NUL of a buffer C filled in.
+priv fn until_nul(b: [u8]) -> Vec<u8> { b[..std.bytes.find_byte(b, 0, b.len, 0)].to_vec() }
+
+/// This program's own file.
+pub fn executable() -> Vec<u8> needs { Posix } fails { Failure } {
+    let buffer: Vec<u8> = std.Vec.filled(4096, 0u8)
+    let len = Posix.readlink(b"/proc/self/exe\0", mut buffer)
+    if len <= 0 { fail Failure { message: "Cannot locate executable" } }
+    buffer.truncate(len.to_u64())
+    buffer
+}
+
+/// A program installed beside this one.
+pub fn sibling(name: str) -> Vec<u8> needs { Posix } fails { Failure } { join(parent(executable()?), name) }
+
+priv fn variable(name: str) -> Option<Vec<u8>> needs { std.sys.Env } {
+    let .Some(value) = std.sys.Env.snapshot().get_bytes(name) else { return .None }
+    if value.is_empty() { .None } else { .Some(std.bytes.Bytes.into_vec(move value)) }
+}
+
+pub fn home() -> Vec<u8> needs { std.sys.Env } fails { Failure } {
+    let .Some(value) = variable("HOME") else { fail Failure { message: "Home directory is unavailable." } }
+    value
+}
+
+/// `$name`, or `fallback` under the home directory.
+pub fn base_directory(name: str, fallback: str) -> Vec<u8> needs { std.sys.Env } fails { Failure } {
+    if variable(name) is .Some(value) { value.clone() } else { join(home()?, fallback) }
+}
+
+pub fn default_database() -> Vec<u8> needs { std.sys.Env } fails { Failure } {
+    join(base_directory("XDG_CACHE_HOME", ".cache")?, "super-search/index.sqlite3")
+}
+
+/// `bfd` or `bgrep`: bundled with this program, on PATH, or in `~/.local/bin`.
+pub fn tool(name: str) -> Vec<u8> needs { Posix, std.sys.Env } fails { Failure } {
+    let bundled = join(sibling("bin")?, name)
+    if runnable(bundled) { return bundled }
+    let search = variable("PATH") ?? []
+    let at: u64 = 0
+    while at < search.len() {
+        let end = std.bytes.find_byte(search, at, search.len(), ':')
+        let candidate = join(search.view_of()[at..end], name)
+        if end > at && runnable(candidate) { return candidate }
+        at = end + 1
+    }
+    let local = join(join(home()?, ".local/bin"), name)
+    if runnable(local) { return local }
+    fail Failure { message: "${name} is missing. Install it from https://blood-lang.org/${name}" }
+}
+
+pub fn current_directory() -> Vec<u8> needs { Posix } fails { Failure } {
+    let buffer: Vec<u8> = std.Vec.filled(4096, 0u8)
+    if Posix.getcwd(mut buffer, 4096) == 0 { fail Failure { message: "The current directory is unavailable." } }
+    until_nul(buffer)
+}
+
+/// `path` from the root, with `~` expanded and `.` and `..` removed.
+pub fn absolute(path: [u8]) -> Vec<u8> needs { Posix, std.sys.Env } fails { Failure } {
+    let full = if std.bytes.eq(path, "~") || starts_with(path, "~/") {
+        os(home()?).join(path[std.num.min(path.len, 2u64)..])
+    } else if starts_with(path, "/") {
+        os(path)
+    } else {
+        os(current_directory()?).join(path)
+    }
+    full.normalize().into_bytes().into_vec()
+}
+
+/// [[absolute]] with symbolic links resolved. Parts that do not exist stay as they are.
+pub fn resolved(path: [u8]) -> Vec<u8> needs { Posix, std.sys.Env } fails { Failure } {
+    let full = absolute(path)?
+    let head = full.len()
+    while head > 0 {
+        let buffer: Vec<u8> = std.Vec.filled(4096, 0u8)
+        if Posix.realpath(terminated(full.view_of()[..head]), mut buffer) != 0 {
+            let real = until_nul(buffer)
+            if head == full.len() { return real }
+            return os(real).join(full.view_of()[head + 1..]).into_bytes().into_vec()
+        }
+        head -= 1
+        while head > 0 && full[head] != '/' { head -= 1 }
+    }
+    full
+}
+
+/// Runs a file operation; a failure becomes `what` plus the system's reason.
+priv fn io_failure(what: str, error: std.sys.IoError) -> Failure { Failure { message: "${what}: ${error}" } }
+
+pub fn make_directories(path: [u8]) needs { std.sys.Fs } fails { Failure } {
+    if path.len == 0 || is_directory(path) { return }
+    make_directories(parent(path))?
+    std.sys.Fs.create_dir_os(os(path)) catch { e => fail io_failure("Cannot create directory", e) }
+}
+
+/// Creates an empty file `PREFIXxxxxxx.tmp` only this user can read.
+pub fn temporary(directory: [u8], prefix: str) -> Vec<u8> needs { Posix } fails { Failure } {
+    let name = join(directory, "${prefix}XXXXXX.tmp")
+    name.push(0)
+    let fd = Posix.mkstemps(mut name, 4)
+    if fd < 0 { fail Failure { message: "Cannot create staging file in ${display(directory)}" } }
+    let _ = Posix.close(fd)
+    name.truncate(name.len() - 1)
+    name
+}
+
+pub fn remove_quiet(path: [u8]) needs { std.sys.Fs } { std.sys.Fs.remove_os(os(path)) catch { std.sys.IoError { .. } => {} } }
+
+/// Flushes `from` to disk, moves it over `to`, and flushes the directory.
+pub fn publish(from: [u8], to: [u8]) needs { std.sys.Fs } fails { Failure } {
+    try {
+        let fd = std.sys.Fs.open_os(os(from), .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.sync(fd, .Stable)?
+        std.sys.Fs.rename_os(os(from), os(to))?
+        std.sys.Fs.sync_dir_os(os(parent(to)))?
+    } catch { e => fail io_failure("Cannot save", e) }
+}
+
+/// Replaces the file at `path` in one step.
+pub fn write_file(path: [u8], content: [u8]) needs { Posix, std.sys.Fs } fails { Failure } {
+    let staging = temporary(parent(path), ".unit-")?
+    defer remove_quiet(staging)
+    std.sys.Fs.write_os(os(staging), content.to_vec()) catch { e => fail io_failure("Cannot write", e) }
+    publish(staging, path)?
+}
+
+/// Takes the lock that keeps two index changes from running at once. Closing it releases it.
+pub fn lock(database: [u8]) -> std.os.Fd needs { std.sys.Fs } fails { Failure } {
+    let path = database.to_vec()
+    path.push_bytes(b".lock")
+    let fd = std.sys.Fs.open_mode_os(os(path), .ReadWriteCreate, 384) catch { e => fail io_failure("Cannot open index lock", e) }
+    let held = try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)
+    if held is .Err(_) {
+        std.sys.Fs.close_quiet(move fd)
+        fail Failure { message: "Another index refresh is already running." }
+    }
+    fd
+}

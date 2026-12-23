@@ -1,0 +1,244 @@
+/// Finds files in the index, or live with `bfd` and `bgrep`.
+namespace engine
+
+@derive(Copy, Eq)
+pub enum Format { Lines, Nul, Json, Terminal }
+
+/// Writes matches to standard output as they come.
+pub struct Results {
+    format: Format
+    /// The most matches to write; 0 for all.
+    limit: u64
+    count: u64 = 0
+    buffer: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+/// Writes one match; `false` once the limit is reached.
+pub fn Results.add(mut r: Results, path: [u8]) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if r.format == .Json {
+        r.buffer.push_str("{\"path\":")
+        push_json(mut r.buffer, path)
+        r.buffer.push_byte('}')
+    } else if r.format == .Terminal && !printable(path) {
+        push_json(mut r.buffer, path)
+    } else {
+        r.buffer.push_bytes(path)
+    }
+    r.buffer.push_byte(if r.format == .Nul { 0 } else { '\n' })
+    r.count += 1
+    if r.buffer.len() > 65536 { r.flush()? }
+    r.limit == 0 || r.count < r.limit
+}
+
+pub fn Results.flush(mut r: Results) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(r.buffer)?
+    r.buffer.clear()
+}
+
+pub struct FindRequest {
+    database: Vec<u8>
+    query: Vec<u8> = []
+    under: Vec<u8> = []
+    name_only: bool = false
+    /// A label ID or the start of one.
+    label: str = ""
+    labeled: bool = false
+    protected_only: bool = false
+    /// Include files the hide setting leaves out.
+    all: bool = false
+}
+
+pub fn FindRequest.filtered(r: FindRequest) -> bool { !r.label.is_empty() || r.labeled || r.protected_only }
+
+pub fn find(request: FindRequest, mut out: Results) needs { Sqlite, Posix, std.sys.Host } fails { Failure, std.sys.IoError } {
+    let filtered = request.filtered()
+    let query = fold(request.query)
+    if (query.is_empty() && !filtered) || std.bytes.find_byte(query, 0, query.len(), 0) < query.len() {
+        fail Failure { message: "Query must be nonempty and contain no NUL bytes." }
+    }
+    let db = open_index(request.database, .Read, false)?
+    defer Database.close(move db)
+    db.exec("PRAGMA cache_size=-4096")?
+    let office = db.has_table("office")?
+    if filtered && !office { fail Failure { message: "No label data yet. Run: blood-search index" } }
+    let label = label_prefix(request.label)
+    let hidden = if !filtered && !request.all && office { hidden_paths(db)? } else { Set.new() }
+    let indexed = !filtered && character_starts(query).len() > 3
+    let rows = db.prepare(if filtered {
+        "SELECT path,labels,encrypted FROM office ORDER BY path"
+    } else if indexed {
+        "SELECT f.path FROM paths JOIN files f ON f.id=paths.rowid WHERE paths MATCH ?"
+    } else {
+        "SELECT path FROM files"
+    })?
+    defer Statement.close(move rows)
+    if indexed { rows.text(1, candidates(db, query)?)? }
+    let prefix: Vec<u8> = []
+    if !request.under.is_empty() {
+        prefix = resolved(request.under)?
+        if prefix[prefix.len() - 1] != '/' { prefix.push('/') }
+    }
+    let path = std.bytes.Bytes.new()
+    let folded = std.bytes.Bytes.new()
+    while rows.step()? {
+        rows.read(0, mut path)
+        if filtered {
+            let labels = rows.string(1)
+            if request.labeled && labels.is_empty() { continue }
+            if request.protected_only && rows.integer(2) == 0 { continue }
+            if !label.is_empty() && !" ${labels}".contains(" ${label}") { continue }
+        } else if hidden.len() > 0 && hidden.contains(path.view_of().to_vec()) {
+            continue
+        }
+        if !starts_with(path, prefix) { continue }
+        if !query.is_empty() {
+            folded.clear()
+            fold_into(if request.name_only { file_name(path) } else { path.view_of() }, mut folded)
+            if !contains(folded, query) { continue }
+        }
+        if !out.add(path)? { return }
+    }
+}
+
+priv fn label_prefix(label: str) -> str {
+    let out = std.text.ascii_lower_str(label)
+    if out.starts_with("{") { out = out[1..].clone() }
+    if out.ends_with("}") { out = out[..out.len() - 1].clone() }
+    out
+}
+
+/// Labeled and encrypted files, when the index says to hide them.
+priv fn hidden_paths(db: Database) -> Set<Vec<u8>> needs { Sqlite } fails { Failure } {
+    let out: Set<Vec<u8>> = Set.new()
+    let rows = db.prepare("SELECT path FROM office WHERE (labels<>'' OR encrypted) AND (SELECT json_extract(value,'$.hide_restricted') FROM metadata)")?
+    defer Statement.close(move rows)
+    while rows.step()? { let _ = out.insert(rows.bytes(0)) }
+    out
+}
+
+/// Where each character of folded text starts, and its end.
+priv fn character_starts(text: [u8]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0u64..text.len { if text[i] & 0xc0 != 0x80 { out.push(i) } }
+    out.push(text.len)
+    out
+}
+
+/// An FTS5 expression every match satisfies: the rarest one or two three-character pieces of the
+/// query. It only narrows the search; each result still gets a full substring check.
+priv fn candidates(db: Database, query: [u8]) -> str needs { Sqlite } fails { Failure } {
+    let starts = character_starts(query)
+    let grams: Vec<Vec<u8>> = []
+    for i in 0u64..starts.len() - 3 {
+        let gram = query[starts[i]..starts[i + 3]].to_vec()
+        if !grams.contains(gram) { grams.push(gram) }
+    }
+    if grams.len() > 16 {
+        let sample: Vec<Vec<u8>> = []
+        for i in 0u64..16 { sample.push(grams[i * (grams.len() - 1) / 15].clone()) }
+        grams = sample
+    }
+    if db.has_table("path_grams")? {
+        let count = db.prepare("SELECT docs FROM path_grams WHERE term=?")?
+        defer Statement.close(move count)
+        // The two smallest counts, each with its place in `grams`.
+        let first: (i64, u64) = (std.i64.MAX, 0)
+        let second: (i64, u64) = (std.i64.MAX, 0)
+        for i in 0u64..grams.len() {
+            count.text(1, grams[i])?
+            let docs = if count.step()? { count.integer(0) } else { 0 }
+            count.reset()
+            if docs < first.0 { second = first; first = (docs, i) } else if docs < second.0 { second = (docs, i) }
+        }
+        let rarest: Vec<Vec<u8>> = [grams[first.1].clone()]
+        if grams.len() > 1 && first.0 > 32 { rarest.push(grams[second.1].clone()) }
+        grams = rarest
+    }
+    let out = ""
+    for gram in grams {
+        if !out.is_empty() { out.push(" AND ") }
+        out.push("\"")
+        out.push(display(gram).replace("\"", "\"\""))
+        out.push("\"")
+    }
+    out
+}
+
+pub struct LiveRequest {
+    query: Vec<u8> = []
+    roots: Vec<Vec<u8>> = []
+    exclude: Vec<Vec<u8>> = []
+    globs: Vec<Vec<u8>> = []
+    name_only: bool = false
+    regex: bool = false
+    case_sensitive: bool = false
+    follow: bool = false
+    binary: bool = false
+    json: bool = false
+    threads: u64 = 0
+}
+
+priv fn push_roots(mut argv: Vec<Vec<u8>>, roots: [Vec<u8>]) needs { Posix, std.sys.Env } fails { Failure } {
+    if roots.len == 0 { argv.push(current_directory()?) }
+    for root in roots { argv.push(absolute(root)?) }
+}
+
+pub fn live(request: LiveRequest, mut out: Results) needs { Posix, std.sys.Host } fails { Failure, std.sys.IoError } {
+    if request.query.is_empty() { fail Failure { message: "A nonempty query is required." } }
+    let argv = scanner(request.threads)?
+    if !request.name_only { argv.push(std.bytes.of_str("-p")) }
+    if !request.regex { argv.push(std.bytes.of_str("-F")) }
+    argv.push(std.bytes.of_str(if request.case_sensitive { "-s" } else { "-i" }))
+    if request.follow { argv.push(std.bytes.of_str("--follow")) }
+    for pattern in request.exclude {
+        argv.push(std.bytes.of_str("--exclude"))
+        argv.push(pattern.clone())
+    }
+    argv.push(std.bytes.of_str("--"))
+    argv.push(request.query.clone())
+    push_roots(mut argv, request.roots)?
+    let child = Child.start(argv, 0)?
+    defer Child.close(move child)
+    let seen: Set<Vec<u8>> = Set.new()
+    let pending = std.bytes.Bytes.new()
+    while child.read(mut pending)? {
+        let start: u64 = 0
+        loop {
+            let end = std.bytes.find_byte(pending, start, pending.len(), 0)
+            if end == pending.len() { break }
+            let path = pending.view_range(start, end)
+            start = end + 1
+            if path.len == 0 { continue }
+            // Overlapping roots report a file more than once.
+            if request.roots.len() > 1 && !seen.insert(path.to_vec()) { continue }
+            if !out.add(path)? { return }
+        }
+        pending.consume(start)
+        out.flush()?
+    }
+    let code = child.wait()?
+    let errors = child.error_text()
+    if !errors.is_empty() { std.sys.Stdio.write_err_bytes(errors)? }
+    if code != 0 { fail Failure { message: "bfd exited with ${code}" } }
+    if !pending.is_empty() { fail Failure { message: "bfd returned an incomplete path record." } }
+}
+
+/// Hands over to `bgrep`, which replaces this program.
+pub fn text_search(request: LiveRequest) needs { Posix, std.sys.Env } fails { Failure } {
+    let argv: Vec<Vec<u8>> = [tool("bgrep")?]
+    argv.append_move(words(["--no-config", "--hidden", "--no-ignore", "--line-number", "--with-filename", "--no-heading", "--color", "never", "-j", "${request.threads}"]))
+    if !request.regex { argv.push(std.bytes.of_str("--fixed-strings")) }
+    if !request.case_sensitive { argv.push(std.bytes.of_str("--ignore-case")) }
+    if request.follow { argv.push(std.bytes.of_str("--follow")) }
+    if request.binary { argv.push(std.bytes.of_str("--text")) }
+    if request.json { argv.push(std.bytes.of_str("--json")) }
+    for pattern in request.globs {
+        argv.push(std.bytes.of_str("--glob"))
+        argv.push(pattern.clone())
+    }
+    argv.push(std.bytes.of_str("-e"))
+    argv.push(request.query.clone())
+    argv.push(std.bytes.of_str("--"))
+    push_roots(mut argv, request.roots)?
+    exec(argv)?
+}

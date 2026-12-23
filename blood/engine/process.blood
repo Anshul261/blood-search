@@ -1,0 +1,217 @@
+/// Child processes and signals. `std.sys` can start a child with arguments that are not UTF-8, or
+/// one whose output is read with a time limit, but not both, and the indexer needs both.
+namespace engine
+
+@repr(C) @derive(Copy)
+pub struct PollFd { fd: i32, events: i16, revents: i16 }
+
+pub extern service Posix {
+    priv fn sigprocmask(how: i32, @ptr set: [u64], old: u64) -> i32 = "sigprocmask"
+    priv fn sigpending(@ptr mut set: [u64]) -> i32 = "sigpending"
+    priv fn umask(mode: u32) -> u32 = "umask"
+    priv fn pipe2(@ptr mut ends: [i32], flags: i32) -> i32 = "pipe2"
+    priv fn poll(@ptr mut fds: [PollFd], count: u64, timeout: i32) -> i32 = "poll"
+    priv fn read(fd: i32, mut to: [u8]) -> i64 = "read"
+    priv fn pread(fd: i32, mut to: [u8], at: i64) -> i64 = "pread"
+    priv fn close(fd: i32) -> i32 = "close"
+    priv fn waitpid(pid: i32, @ptr mut status: [i32], options: i32) -> i32 = "waitpid"
+    priv fn kill(pid: i32, signal: i32) -> i32 = "kill"
+    priv fn memfd(@ptr name: [u8], flags: u32) -> i32 = "memfd_create"
+    priv fn mkstemps(@ptr mut name: [u8], suffix: i32) -> i32 = "mkstemps"
+    priv fn realpath(@ptr path: [u8], @ptr mut out: [u8]) -> u64 = "realpath"
+    priv fn getcwd(@ptr mut out: [u8], len: u64) -> u64 = "getcwd"
+    priv fn readlink(@ptr path: [u8], mut out: [u8]) -> i64 = "readlink"
+    priv fn access(@ptr path: [u8], mode: i32) -> i32 = "access"
+    priv fn execv(@ptr path: [u8], @ptr argv: [u64]) -> i32 = "execv"
+    priv fn spawnp(@ptr mut pid: [i32], @ptr path: [u8], @ptr actions: [u64], @ptr attrs: [u64], @ptr argv: [u64], @ptr envp: [u64]) -> i32 = "posix_spawnp"
+    priv fn actions_init(@ptr mut actions: [u64]) -> i32 = "posix_spawn_file_actions_init"
+    priv fn actions_dup2(@ptr mut actions: [u64], from: i32, to: i32) -> i32 = "posix_spawn_file_actions_adddup2"
+    priv fn actions_destroy(@ptr mut actions: [u64]) -> i32 = "posix_spawn_file_actions_destroy"
+    priv fn attrs_init(@ptr mut attrs: [u64]) -> i32 = "posix_spawnattr_init"
+    priv fn attrs_flags(@ptr mut attrs: [u64], flags: i16) -> i32 = "posix_spawnattr_setflags"
+    priv fn attrs_mask(@ptr mut attrs: [u64], @ptr set: [u64]) -> i32 = "posix_spawnattr_setsigmask"
+    priv fn attrs_destroy(@ptr mut attrs: [u64]) -> i32 = "posix_spawnattr_destroy"
+}
+
+/// SIGINT and SIGTERM as `sigset_t` bits.
+priv const STOP_SIGNALS: u64 = 0x4002
+
+priv const CLOEXEC: i32 = 0x80000
+
+/// Holds SIGINT and SIGTERM back, so the program can finish cleanly when one arrives.
+pub fn hold_signals() needs { Posix } {
+    let set: [u64; 16] = [STOP_SIGNALS, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let _ = Posix.sigprocmask(0, set, 0)
+}
+
+/// Whether a held signal has arrived.
+pub fn interrupted() -> bool needs { Posix } {
+    let set: [u64; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let _ = Posix.sigpending(mut set)
+    set[0] & STOP_SIGNALS != 0
+}
+
+pub fn check_interrupted() needs { Posix } fails { Failure } {
+    if interrupted() { fail Failure { message: "Interrupted" } }
+}
+
+/// New files are readable by their owner only.
+pub fn private_files() needs { Posix } { let _ = Posix.umask(63) }
+
+/// A running program: its output arrives through a pipe, its errors in a memory file.
+pub linear struct Child { priv pid: i32, priv output: i32, priv errors: i32, priv deadline: u64, priv name: str }
+
+/// The C array of pointers `argv` and `envp` want. The strings live in the caller's arena.
+priv fn pointers(values: [Vec<u8>]) -> Vec<u64> needs { std.mem.Arena } fails { Failure } {
+    let out: Vec<u64> = []
+    for value in values {
+        out.push((std.ffi.CStr.from_bytes(value) catch { std.Malformed { .. } => fail Failure { message: "Arguments cannot contain NUL bytes." } }).as_ptr())
+    }
+    out.push(0)
+    out
+}
+
+priv fn environment() -> Vec<Vec<u8>> needs { std.sys.Env } {
+    let out: Vec<Vec<u8>> = []
+    for entry in std.sys.Env.snapshot().entries_bytes() {
+        let line = entry.key.view_of().to_vec()
+        line.push('=')
+        line.push_bytes(entry.value)
+        out.push(line)
+    }
+    out
+}
+
+/// Starts `argv` in its own process group. `timeout_ms` of 0 means no limit.
+pub fn Child.start(argv: [Vec<u8>], timeout_ms: u64) -> Child needs { Posix, std.sys.Env, std.sys.Clock } fails { Failure } {
+    let name = display(argv[0])
+    let ends: [i32; 2] = [-1, -1]
+    if Posix.pipe2(mut ends, CLOEXEC) != 0 { fail Failure { message: "Cannot create process pipe" } }
+    let errors = Posix.memfd(b"errors\0", 1)
+    let actions: Vec<u64> = std.Vec.filled(16, 0u64)
+    let attrs: Vec<u64> = std.Vec.filled(64, 0u64)
+    let none: [u64; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let _ = Posix.actions_init(mut actions)
+    let _ = Posix.actions_dup2(mut actions, ends[1], 1)
+    let _ = Posix.actions_dup2(mut actions, errors, 2)
+    let _ = Posix.attrs_init(mut attrs)
+    // Own process group, and no held signals in the child.
+    let _ = Posix.attrs_flags(mut attrs, 2 | 8)
+    let _ = Posix.attrs_mask(mut attrs, none)
+    let pid: [i32; 1] = [-1]
+    let code = try {
+        provide { std.mem.Arena } {
+            let arguments = pointers(argv)?
+            let variables = pointers(environment())?
+            Posix.spawnp(mut pid, terminated(argv[0]), actions, attrs, arguments, variables)
+        }
+    } catch { Failure { .. } => 22 }
+    let _ = Posix.attrs_destroy(mut attrs)
+    let _ = Posix.actions_destroy(mut actions)
+    let _ = Posix.close(ends[1])
+    if code != 0 {
+        let _ = Posix.close(ends[0])
+        let _ = Posix.close(errors)
+        fail Failure { message: "${std.sys.io_of(code, name)}" }
+    }
+    let deadline = if timeout_ms == 0 { 0 } else { std.sys.Clock.now() + timeout_ms * 1000000 }
+    Child { pid: pid[0], output: ends[0], errors, deadline, name }
+}
+
+priv fn Child.check(c: Child) needs { Posix, std.sys.Clock } fails { Failure } {
+    check_interrupted()?
+    if c.deadline != 0 && std.sys.Clock.now() > c.deadline { fail Failure { message: "Process timed out." } }
+}
+
+/// Appends the next piece of output; `false` at the end.
+pub fn Child.read(c: Child, mut into: std.bytes.Bytes) -> bool needs { Posix, std.sys.Clock } fails { Failure } {
+    loop {
+        c.check()?
+        let fds: [PollFd; 1] = [PollFd { fd: c.output, events: 1, revents: 0 }]
+        if Posix.poll(mut fds, 1, 100) <= 0 { continue }
+        let from = into.len()
+        into.resize(from + 65536, 0)
+        let got = Posix.read(c.output, mut into.slice_mut(from, from + 65536))
+        into.truncate(from + (if got > 0 { got.to_u64() } else { 0 }))
+        if got < 0 { fail Failure { message: "Cannot read output of ${c.name}" } }
+        return got > 0
+    }
+}
+
+/// Waits for the program to end; a signal counts as 128 plus its number.
+pub fn Child.wait(mut c: Child) -> i32 needs { Posix, std.sys.Clock } fails { Failure } {
+    let status: [i32; 1] = [0]
+    loop {
+        c.check()?
+        let got = Posix.waitpid(c.pid, mut status, 1)
+        if got == c.pid { break }
+        let none: [PollFd; 1] = [PollFd { fd: -1, events: 0, revents: 0 }]
+        let _ = Posix.poll(mut none, 1, 1)
+    }
+    c.pid = -1
+    if status[0] & 127 == 0 { (status[0] >> 8) & 255 } else { 128 + (status[0] & 127) }
+}
+
+/// The last 4 MiB the program wrote to its error stream.
+pub fn Child.error_text(c: Child) -> std.bytes.Bytes needs { Posix } {
+    let out = std.bytes.Bytes.new()
+    let at: i64 = 0
+    loop {
+        let from = out.len()
+        out.resize(from + 65536, 0)
+        let got = Posix.pread(c.errors, mut out.slice_mut(from, from + 65536), at)
+        out.truncate(from + (if got > 0 { got.to_u64() } else { 0 }))
+        if got <= 0 { break }
+        at += got
+        if out.len() > 4194304 { out.consume(out.len() - 4194304) }
+    }
+    out
+}
+
+/// Kills the program and everything it started if it still runs, and frees what it used.
+pub fn Child.close(move c: Child) needs { Posix } {
+    let Child { pid, output, errors, .. } = move c
+    let _ = Posix.close(output)
+    let _ = Posix.close(errors)
+    if pid > 0 {
+        let _ = Posix.kill(-pid, 9)
+        let status: [i32; 1] = [0]
+        let _ = Posix.waitpid(pid, mut status, 0)
+    }
+}
+
+pub struct Outcome { code: i32, output: std.bytes.Bytes, errors: str }
+
+/// Runs `argv` to its end and returns what it wrote.
+pub fn run(argv: [Vec<u8>], timeout_ms: u64) -> Outcome needs { Posix, std.sys.Env, std.sys.Clock } fails { Failure } {
+    let child = Child.start(argv, timeout_ms)?
+    defer Child.close(move child)
+    let output = std.bytes.Bytes.new()
+    while child.read(mut output)? {
+        if output.len() > 4194304 { fail Failure { message: "Process output exceeded 4 MiB." } }
+    }
+    let code = child.wait()?
+    Outcome { code, output, errors: display(child.error_text()) }
+}
+
+/// Like [[run]], but a nonzero exit fails with the program's own words.
+pub fn run_checked(argv: [Vec<u8>]) -> Outcome needs { Posix, std.sys.Env, std.sys.Clock } fails { Failure } {
+    let outcome = run(argv, 30000)?
+    if outcome.code != 0 { fail Failure { message: if outcome.errors.is_empty() { "${display(argv[0])} failed." } else { outcome.errors.clone() } } }
+    outcome
+}
+
+/// Replaces this program with `argv`.
+pub fn exec(argv: [Vec<u8>]) needs { Posix } fails { Failure } {
+    provide { std.mem.Arena } {
+        let arguments = pointers(argv)?
+        let _ = Posix.execv(terminated(argv[0]), arguments)
+    }
+    fail Failure { message: "Cannot start ${display(argv[0])}" }
+}
+
+pub fn words(values: [str]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for value in values { out.push(std.bytes.of_str(value)) }
+    out
+}

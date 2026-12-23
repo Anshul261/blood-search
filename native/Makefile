@@ -24,8 +24,9 @@ $(BUILD)/core.o: core.cpp core.hpp ../VERSION | $(BUILD)
 $(BUILD)/options.o: options.cpp core.hpp ../VERSION | $(BUILD)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/blood-search: cli.cpp $(BUILD)/core.o $(BUILD)/options.o core.hpp
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) cli.cpp $(BUILD)/core.o $(BUILD)/options.o $(CORE_LIBS) -o $@
+$(BUILD)/blood-search: $(wildcard ../blood/cli/*.blood ../blood/engine/*.blood) ../VERSION | $(BUILD)
+	@grep -qF '"$(VERSION)"' ../blood/cli/version.blood || { echo "blood/cli/version.blood does not say $(VERSION)" >&2; exit 1; }
+	cd ../blood && BLOOD_CPU=$(BLOOD_CPU) $(BLOOD) build search.main -o $(abspath $@)
 	strip $@
 
 $(BUILD)/blood-search-ui: gui.cpp $(BUILD)/core.o $(BUILD)/options.o core.hpp

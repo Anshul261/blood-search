@@ -1,0 +1,162 @@
+/// What an index says about itself: one JSON row, in the format every version has used.
+namespace engine
+
+pub struct Info {
+    roots: Vec<Vec<u8>> = []
+    exclude: Vec<Vec<u8>> = []
+    built_at: str = ""
+    checked_at: str = ""
+    fingerprint: str = ""
+    files: u64 = 0
+    bytes: u64 = 0
+    follow: bool = false
+    warnings: bool = false
+    hide_restricted: bool = false
+}
+
+pub const NO_INDEX: str = "No index yet. Run: blood-search index /path/to/files"
+
+/// Opens an existing index. `legacy` also accepts the first format, which only a rebuild can use.
+pub fn open_index(path: [u8], access: Access, legacy: bool) -> Database needs { Sqlite, std.sys.Fs } fails { Failure } {
+    if !is_file(path) { fail Failure { message: NO_INDEX } }
+    let db = Database.open(path, access)?
+    let version = try index_version(db)
+    if version is .Ok(v) && (v == 2 || (legacy && v == 1)) { return db }
+    Database.close(move db)
+    match move version {
+        .Err(e) => fail move e,
+        .Ok(_) => fail Failure { message: "Unsupported index version. Use a new --db location or restore a supported index." },
+    }
+}
+
+priv fn index_version(db: Database) -> i64 needs { Sqlite } fails { Failure } {
+    let s = db.prepare("PRAGMA user_version")?
+    defer Statement.close(move s)
+    let _ = s.step()?
+    s.integer(0)
+}
+
+pub fn load_info(db: Database) -> Info needs { Sqlite } fails { Failure } {
+    let row = db.prepare("SELECT value FROM metadata")?
+    defer Statement.close(move row)
+    if !row.step()? { fail Failure { message: "Index metadata is missing." } }
+    let raw = row.bytes(0)
+    let fields = db.prepare("SELECT json_type(?1),json_extract(?1,'$.files'),json_extract(?1,'$.built_at'),json_extract(?1,'$.checked_at'),json_extract(?1,'$.fingerprint'),json_extract(?1,'$.follow'),json_extract(?1,'$.scan_warnings'),json_extract(?1,'$.hide_restricted')")?
+    defer Statement.close(move fields)
+    fields.text(1, raw)?
+    let _ = fields.step()?
+    if fields.string(0) != "object" { fail Failure { message: "Invalid index metadata." } }
+    Info {
+        roots: path_list(db, raw, "$.roots")?
+        exclude: path_list(db, raw, "$.exclude")?
+        files: fields.integer(1).to_u64()
+        built_at: fields.string(2)
+        checked_at: fields.string(3)
+        fingerprint: fields.string(4)
+        follow: fields.integer(5) != 0
+        warnings: fields.integer(6) != 0
+        hide_restricted: fields.integer(7) != 0
+    }
+}
+
+priv fn path_list(db: Database, raw: [u8], at: str) -> Vec<Vec<u8>> needs { Sqlite } fails { Failure } {
+    let rows = db.prepare("SELECT value FROM json_each(?, ?)")?
+    defer Statement.close(move rows)
+    rows.text(1, raw)?
+    rows.text(2, at)?
+    let out: Vec<Vec<u8>> = []
+    while rows.step()? { out.push(unescape(rows.bytes(0))) }
+    out
+}
+
+pub fn read_info(path: [u8], legacy: bool) -> Info needs { Sqlite, std.sys.Fs } fails { Failure } {
+    let db = open_index(path, .Read, legacy)?
+    defer Database.close(move db)
+    let info = load_info(db)?
+    info.bytes = (std.sys.Fs.stat_follow_os(os(path)) catch { e => fail io_failure("Cannot read index", e) }).len
+    info
+}
+
+priv fn push_paths(mut out: std.bytes.Bytes, paths: [Vec<u8>]) {
+    out.push_byte('[')
+    for i in 0u64..paths.len {
+        if i > 0 { out.push_byte(',') }
+        push_json(mut out, paths[i])
+    }
+    out.push_byte(']')
+}
+
+/// The JSON object without its closing brace, so `status` can add to it.
+pub fn Info.push(info: Info, mut out: std.bytes.Bytes) {
+    out.push_str("{\"roots\":")
+    push_paths(mut out, info.roots)
+    out.push_str(",\"files\":${info.files},\"built_at\":")
+    push_json(mut out, info.built_at)
+    out.push_str(",\"checked_at\":")
+    push_json(mut out, info.checked_at)
+    out.push_str(",\"fingerprint\":")
+    push_json(mut out, info.fingerprint)
+    out.push_str(",\"follow\":${info.follow},\"exclude\":")
+    push_paths(mut out, info.exclude)
+    out.push_str(",\"scan_warnings\":${info.warnings},\"hide_restricted\":${info.hide_restricted}")
+}
+
+/// Stores `info`, with `sql` naming how.
+pub fn Info.save(info: Info, db: Database, sql: str) needs { Sqlite } fails { Failure } {
+    let out = std.bytes.Bytes.new()
+    info.push(mut out)
+    out.push_byte('}')
+    let s = db.prepare(sql)?
+    defer Statement.close(move s)
+    s.text(1, out)?
+    s.run()?
+}
+
+pub fn status_json(path: [u8], breakdown: bool) -> std.bytes.Bytes needs { Sqlite, std.sys.Fs } fails { Failure } {
+    let info = read_info(path, false)?
+    let out = std.bytes.Bytes.new()
+    info.push(mut out)
+    out.push_str(",\"database\":")
+    push_json(mut out, path)
+    let each = if info.files == 0 { "0.00" } else { decimal(info.bytes, info.files, 2) }
+    out.push_str(",\"bytes\":${info.bytes},\"bytes_per_path\":${each},\"schema\":2")
+    if breakdown {
+        out.push_str(",\"storage_bytes\":")
+        // Some SQLite builds leave out the dbstat table.
+        out.push_str(storage_json(path) catch { Failure { .. } => "null" })
+    }
+    out.push_byte('}')
+    out
+}
+
+priv fn storage_json(path: [u8]) -> str needs { Sqlite, std.sys.Fs } fails { Failure } {
+    let db = open_index(path, .Read, false)?
+    defer Database.close(move db)
+    let rows = db.prepare("SELECT name,sum(pgsize) FROM dbstat GROUP BY name")?
+    defer Statement.close(move rows)
+    let out = "{"
+    while rows.step()? {
+        if out.len() > 1 { out.push(",") }
+        out.push("\"${rows.string(0)}\":${rows.integer(1)}")
+    }
+    out.push("}")
+    out
+}
+
+pub fn set_hide_restricted(path: [u8], hide: bool) needs { Sqlite, std.sys.Fs } fails { Failure } {
+    if !is_file(path) { fail Failure { message: NO_INDEX } }
+    let held = lock(path)?
+    defer std.sys.Fs.close_quiet(move held)
+    let db = open_index(path, .Write, false)?
+    defer Database.close(move db)
+    let info = load_info(db)?
+    info.hide_restricted = hide
+    info.save(db, "UPDATE metadata SET value=?")?
+}
+
+/// The time now as `2026-12-23T10:20:30.123456+00:00`.
+pub fn timestamp() -> str needs { std.sys.Clock } {
+    let now = std.time.utc(std.sys.Clock.wall())
+    let micros = "${now.time.nano.to_u64() / 1000}"
+    "${std.time.format_date(now.date)}T${std.time.format_civil(now, "%H:%M:%S")}.${std.text.repeat("0", 6 - micros.len())}${micros}+00:00"
+}
