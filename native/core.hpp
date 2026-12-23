@@ -33,12 +33,6 @@ struct Info {
     bool follow = false, warnings = false, hide_restricted = false;
 };
 
-// Sensitivity labels read from an Office file's metadata. The document body is never read.
-struct OfficeLabels {
-    std::vector<std::string> ids;             // lowercase label GUIDs without braces
-    bool encrypted = false, readable = true;
-};
-
 struct LabelCount { std::string id; long long files = 0; };
 struct LabelSummary {
     std::vector<LabelCount> labels;
@@ -81,7 +75,6 @@ void live(const Options& options, const std::function<bool(const std::string&)>&
           const std::atomic<bool>* cancelled = nullptr);
 [[noreturn]] void text_search(const Options& options);
 bool is_office(const std::string& path);
-OfficeLabels read_office_labels(const std::string& path);
 LabelSummary label_summary(const fs::path& database);
 std::string label_summary_json(const LabelSummary& summary);
 std::vector<std::string> office_notes(const fs::path& database, const std::vector<std::string>& paths);

@@ -1,0 +1,18 @@
+/// `blood-search-office FILE...` prints `ENCRYPTED READABLE [LABEL_ID...]` per file, in argument
+/// order. Only the index command runs it, so a crash on one malformed file costs one batch.
+namespace office
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    for path in std.os.args_bytes() {
+        let found = read_labels(std.path.OsPath.from_bytes(path))
+        out.push_str(if found.encrypted { "1" } else { "0" })
+        out.push_str(if found.readable { " 1" } else { " 0" })
+        for id in found.ids {
+            out.push_str(" ")
+            out.push_str(id)
+        }
+        out.push_str("\n")
+    }
+    std.sys.Stdio.write_out(out)?
+}

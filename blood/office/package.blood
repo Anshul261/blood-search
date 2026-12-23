@@ -1,0 +1,6 @@
+/// `blood-search-office`: reads sensitivity label metadata from Office files.
+Package {
+    name: "office"
+    entry: "office.main"
+    deps: [Dep { name: "xml", source: .Blood, caps: [] }]
+}

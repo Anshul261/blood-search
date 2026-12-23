@@ -1,0 +1,120 @@
+/// Reads one named part of a ZIP package with positioned reads. `pkg/zip` needs the whole archive
+/// in memory, and this program must not read document bodies.
+namespace office
+
+/// The container or its metadata is not what its format promises.
+@derive(Copy)
+pub struct Damaged {}
+
+/// The most metadata this program reads from one part.
+pub const METADATA_LIMIT: u64 = 1048576
+
+/// The most ZIP directory or OLE directory bytes it reads.
+pub const DIRECTORY_LIMIT: u64 = 67108864
+
+/// Exactly `len` bytes at `at`.
+pub fn read_exact(fd: std.os.Fd, at: u64, len: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Damaged } {
+    let out = std.bytes.Bytes.with_capacity(len)
+    let got = std.sys.Fs.read_at(fd, at, len, mut out) catch { std.sys.IoError { .. } => fail Damaged {} }
+    if got != len { fail Damaged {} }
+    out
+}
+
+pub fn u16_at(b: [u8], at: u64) -> u64 fails { Damaged } {
+    if b.len < 2 || at > b.len - 2 { fail Damaged {} }
+    b[at].to_u64() | (b[at + 1].to_u64() << 8)
+}
+
+pub fn u32_at(b: [u8], at: u64) -> u64 fails { Damaged } {
+    u16_at(b, at)? | (u16_at(b, at + 2)? << 16)
+}
+
+pub fn u64_at(b: [u8], at: u64) -> u64 fails { Damaged } {
+    u32_at(b, at)? | (u32_at(b, at + 4)? << 32)
+}
+
+/// The central directory of a ZIP package.
+pub fn zip_directory(fd: std.os.Fd, size: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Damaged } {
+    if size < 22 { fail Damaged {} }
+    let tail_len = std.num.min(size, 65557u64)
+    let base = size - tail_len
+    let tail = read_exact(fd, base, tail_len)?
+    let t = tail.view_of()
+    let at = tail_len - 22
+    loop {
+        if u32_at(t, at)? == 0x06054b50 { break }
+        if at == 0 { fail Damaged {} }
+        at -= 1
+    }
+    let length = u32_at(t, at + 12)?
+    let start = u32_at(t, at + 16)?
+    if (length == 0xffffffff || start == 0xffffffff) && base + at >= 20 {
+        let locator = read_exact(fd, base + at - 20, 20)?
+        if u32_at(locator, 0)? != 0x07064b50 { fail Damaged {} }
+        let record = u64_at(locator, 8)?
+        if record > size { fail Damaged {} }
+        let end = read_exact(fd, record, 56)?
+        if u32_at(end, 0)? != 0x06064b50 { fail Damaged {} }
+        length = u64_at(end, 40)?
+        start = u64_at(end, 48)?
+    }
+    if length > DIRECTORY_LIMIT || start > size || length > size - start { fail Damaged {} }
+    let directory = read_exact(fd, start, length)?
+    let next: u64 = 0
+    while next < length { next = entry_end(directory, next)? }
+    directory
+}
+
+/// Where the directory entry at `at` ends.
+priv fn entry_end(d: [u8], at: u64) -> u64 fails { Damaged } {
+    if u32_at(d, at)? != 0x02014b50 { fail Damaged {} }
+    let end = at + 46 + u16_at(d, at + 28)? + u16_at(d, at + 30)? + u16_at(d, at + 32)?
+    if end > d.len { fail Damaged {} }
+    end
+}
+
+/// The plain bytes of part `name`, or `None` when the package has no such part or it is unusable.
+pub fn zip_part(fd: std.os.Fd, directory: [u8], name: str) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
+    try { find_part(fd, directory, name)? } catch { Damaged { .. } => .None }
+}
+
+priv fn find_part(fd: std.os.Fd, d: [u8], name: str) -> Option<std.bytes.Bytes> needs { std.sys.Fs } fails { Damaged } {
+    let at: u64 = 0
+    while at < d.len {
+        let name_len = u16_at(d, at + 28)?
+        let extra_len = u16_at(d, at + 30)?
+        let next = entry_end(d, at)?
+        if std.bytes.eq(d[at + 46..at + 46 + name_len], name) {
+            return .Some(unpack(fd, d[at..next], name_len, extra_len)?)
+        }
+        at = next
+    }
+    .None
+}
+
+priv fn unpack(fd: std.os.Fd, entry: [u8], name_len: u64, extra_len: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Damaged } {
+    let method = u16_at(entry, 10)?
+    let packed = u32_at(entry, 20)?
+    let plain = u32_at(entry, 24)?
+    let header = u32_at(entry, 42)?
+    // ZIP64 moves each saturated field, in this order, into extra field 1.
+    let extra = entry[46 + name_len..46 + name_len + extra_len]
+    let at: u64 = 0
+    while at + 4 <= extra.len {
+        let next = at + 4 + u16_at(extra, at + 2)?
+        if u16_at(extra, at)? == 1 {
+            let field = at + 4
+            if plain == 0xffffffff { plain = u64_at(extra, field)?; field += 8 }
+            if packed == 0xffffffff { packed = u64_at(extra, field)?; field += 8 }
+            if header == 0xffffffff { header = u64_at(extra, field)? }
+        }
+        at = next
+    }
+    if plain == 0 || plain > METADATA_LIMIT || packed > 2 * METADATA_LIMIT || header > 0x7fffffffffff { fail Damaged {} }
+    let local = read_exact(fd, header, 30)?
+    if u32_at(local, 0)? != 0x04034b50 { fail Damaged {} }
+    let data = read_exact(fd, header + 30 + u16_at(local, 26)? + u16_at(local, 28)?, packed)?
+    if method == 0 { return data }
+    if method != 8 { fail Damaged {} }
+    std.bytes.Bytes.from_vec(std.compress.deflate.inflate_raw(data, METADATA_LIMIT) catch { _ => fail Damaged {} })
+}

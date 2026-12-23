@@ -14,3 +14,5 @@ benchmark-results*.json
 dist/
 build/
 .taste-skill/
+.blood/
+!package.lock

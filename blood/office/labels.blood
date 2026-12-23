@@ -1,0 +1,232 @@
+/// Microsoft sensitivity labels. Locations follow [MS-OFFCRYPTO] 2.6: `LabelInfo.xml` in the OPC
+/// package, the `LabelInfo` stream of encrypted files, and `MSIP_Label_*` custom properties.
+namespace office
+
+pub struct Labels {
+    /// Lowercase label GUIDs without braces, sorted.
+    ids: Vec<str>
+    encrypted: bool
+    readable: bool
+}
+
+priv struct LabelInfo { labels: Vec<str>, sites: Vec<str> }
+
+priv struct Property { name: str, value: str }
+
+pub fn read_labels(path: std.path.OsPath) -> Labels needs { std.sys.Fs } {
+    let unreadable = Labels { ids: [], encrypted: false, readable: false }
+    let opened = try std.sys.Fs.open_os(path, std.sys.OpenHow.Read)
+    let .Ok(fd) = move opened else { return unreadable }
+    defer std.sys.Fs.close_quiet(move fd)
+    try { read_open(fd)? } catch { Damaged { .. } => unreadable }
+}
+
+priv fn read_open(fd: std.os.Fd) -> Labels needs { std.sys.Fs } fails { Damaged } {
+    let size = std.sys.Fs.size(fd) catch { std.sys.IoError { .. } => fail Damaged {} }
+    let listing = try zip_directory(fd, size)
+    if listing is .Ok(directory) {
+        let info = if zip_part(fd, directory, "docMetadata/LabelInfo.xml") is .Some(raw) { parse_label_info(raw) } else { LabelInfo { labels: [], sites: [] } }
+        let custom = if zip_part(fd, directory, "docProps/custom.xml") is .Some(raw) { parse_custom_xml(raw) } else { [] }
+        return Labels { ids: collect(info, custom), encrypted: false, readable: true }
+    }
+    let ole = Ole.open(fd)?
+    let info = if ole.stream(fd, ["\u{6}DataSpaces", "TransformInfo", "LabelInfo"])? is .Some(raw) { parse_label_info(raw) } else { LabelInfo { labels: [], sites: [] } }
+    let custom = if ole.stream(fd, ["\u{5}DocumentSummaryInformation"])? is .Some(raw) { parse_summary(raw) } else { [] }
+    Labels { ids: collect(info, custom), encrypted: ole.find(["EncryptedPackage"])?.is_some(), readable: true }
+}
+
+/// Custom properties count only for tenants without a `LabelInfo` label element ([MS-OFFCRYPTO] 2.6.3).
+priv fn collect(info: LabelInfo, custom: [Property]) -> Vec<str> {
+    let ids = info.labels.clone()
+    for p in custom {
+        if !p.name.starts_with("MSIP_Label_") || !p.name.ends_with("_Enabled") || p.name.len() != 55 || !truthy(p.value) { continue }
+        let .Some(id) = guid(p.name[11..47]) else { continue }
+        let site_name = "${p.name[0..47]}_SiteId"
+        let covered = false
+        for other in custom {
+            if other.name == site_name && guid(other.value) is .Some(site) && info.sites.contains(site) { covered = true }
+        }
+        if !covered { ids.push(id) }
+    }
+    ids.sort()
+    ids.dedup()
+    ids
+}
+
+pub fn truthy(value: str) -> bool { value == "1" || std.text.eq_ignore_ascii_case(value, "true") }
+
+/// `value` as a lowercase GUID without braces.
+pub fn guid(value: str) -> Option<str> {
+    let out = ""
+    for i in 0u64..value.len() {
+        let c = value.byte(i)
+        if c == '{' || c == '}' { continue }
+        let lower = if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+        let at = out.len()
+        let dash = at == 8 || at == 13 || at == 18 || at == 23
+        let hex = (lower >= '0' && lower <= '9') || (lower >= 'a' && lower <= 'f')
+        if at == 36 || lower >= 128 || (if dash { lower != '-' } else { !hex }) { return .None }
+        out.push_byte(lower)
+    }
+    if out.len() == 36 { .Some(out) } else { .None }
+}
+
+/// The spec does not state the stream encoding, so accept UTF-8 and UTF-16 with or without a BOM.
+priv fn utf8_xml(raw: [u8]) -> std.bytes.Bytes {
+    let little = raw.len >= 2 && raw[0] == 0xff && raw[1] == 0xfe
+    let big = raw.len >= 2 && raw[0] == 0xfe && raw[1] == 0xff
+    let text = std.bytes.Bytes.new()
+    if little || big || std.bytes.find_byte(raw, 0, raw.len, 0) < raw.len {
+        let units: Vec<u16> = []
+        let at: u64 = if little || big { 2 } else { 0 }
+        while at + 2 <= raw.len {
+            let first = raw[at].to_u16()
+            let second = raw[at + 1].to_u16()
+            units.push(if big { (first << 8) | second } else { first | (second << 8) })
+            at += 2
+        }
+        text.push_str(std.utf16.utf16_to_utf8_strict(units) catch { std.Malformed { .. } => return text })
+    } else {
+        text.push_bytes(raw)
+    }
+    let start = std.bytes.find_byte(text, 0, text.len(), '<')
+    text.consume(start)
+    text
+}
+
+/// The next markup token, or `None` at the end or at the first error: labels read before the
+/// damage still count.
+priv fn next_token(mut s: xml.Scanner) -> Option<xml.Token> {
+    try { match s.next()? { .Token { token } => .Some(token), .NeedMore | .Eof => .None } } catch { _ => .None }
+}
+
+priv fn scan(raw: [u8]) -> xml.Scanner {
+    let s = xml.Scanner.new()
+    s.push(utf8_xml(raw))
+    s.finish()
+    s
+}
+
+pub fn parse_label_info(raw: [u8]) -> LabelInfo {
+    let info = LabelInfo { labels: [], sites: [] }
+    let s = scan(raw)
+    while next_token(mut s) is .Some(token) {
+        let b = s.buffer()
+        if !(token.kind is .StartTag | .EmptyTag) || !token.named(b, "label") { continue }
+        if guid(attribute(token, b, "siteId")) is .Some(site) { info.sites.push(site) }
+        if truthy(attribute(token, b, "enabled")) && !truthy(attribute(token, b, "removed")) && guid(attribute(token, b, "id")) is .Some(id) {
+            info.labels.push(id)
+        }
+    }
+    info
+}
+
+priv fn attribute(token: xml.Token, buffer: [u8], name: str) -> str {
+    if token.attr_qualified(buffer, name) is .Some(found) { found.value(buffer) } else { "" }
+}
+
+pub fn parse_custom_xml(raw: [u8]) -> Vec<Property> {
+    let out: Vec<Property> = []
+    let name = ""
+    let value = ""
+    let inside = false
+    let s = scan(raw)
+    while next_token(mut s) is .Some(token) {
+        let b = s.buffer()
+        if token.kind is .StartTag && token.named(b, "property") {
+            name = attribute(token, b, "name")
+            value = ""
+            inside = true
+        } else if token.kind is .EndTag && token.named(b, "property") {
+            if inside && !name.is_empty() { put(mut out, name, value) }
+            inside = false
+        } else if token.kind is .Text && inside {
+            value.push(xml.decode(token.content(b)))
+        }
+    }
+    out
+}
+
+/// A repeated name keeps its last value.
+priv fn put(mut out: Vec<Property>, name: str, value: str) {
+    out.retain { p => p.name != name }
+    out.push(Property { name: name.clone(), value: value.clone() })
+}
+
+/// User-defined string and boolean properties of a property set stream ([MS-OLEPS]).
+pub fn parse_summary(raw: [u8]) -> Vec<Property> {
+    let out: Vec<Property> = []
+    try { read_summary(raw, mut out)? } catch { Damaged { .. } => {} }
+    out
+}
+
+priv fn read_summary(raw: [u8], mut out: Vec<Property>) fails { Damaged } {
+    if u16_at(raw, 0)? != 0xfffe { fail Damaged {} }
+    let sets = std.num.min(u32_at(raw, 24)?, 2u64)
+    for set in 0u64..sets {
+        let base = u32_at(raw, 28 + set * 20 + 16)?
+        if base <= raw.len { read_set(raw[base..], mut out)? }
+    }
+}
+
+priv fn read_set(set: [u8], mut out: Vec<Property>) fails { Damaged } {
+    let count = u32_at(set, 4)?
+    if count > set.len / 8 { fail Damaged {} }
+    let codepage: u64 = 1252
+    let dictionary: u64 = 0
+    for i in 0u64..count {
+        let id = u32_at(set, 8 + i * 8)?
+        let at = u32_at(set, 12 + i * 8)?
+        if id == 1 { codepage = u16_at(set, at + 4)? }
+        if id == 0 { dictionary = at }
+    }
+    if dictionary == 0 { return }
+    let names = u32_at(set, dictionary)?
+    let at = dictionary + 4
+    let named: Vec<(u64, str)> = []
+    for _ in 0u64..names {
+        let id = u32_at(set, at)?
+        let length = u32_at(set, at + 4)?
+        let bytes = if codepage == 1200 { length * 2 } else { length }
+        named.push((id, text_at(set, at + 8, bytes, codepage == 1200)?))
+        at += 8 + bytes
+        if codepage == 1200 { at = (at + 3) / 4 * 4 }
+    }
+    for i in 0u64..count {
+        let id = u32_at(set, 8 + i * 8)?
+        let at = u32_at(set, 12 + i * 8)?
+        for entry in named {
+            if entry.0 != id { continue }
+            // One bad value must not hide the labels beside it.
+            if try { value_at(set, at, codepage == 1200)? } catch { Damaged { .. } => .None } is .Some(value) {
+                put(mut out, entry.1, value)
+            }
+        }
+    }
+}
+
+/// A string or boolean property value; other types are `None`.
+priv fn value_at(set: [u8], at: u64, wide: bool) -> Option<str> fails { Damaged } {
+    match u16_at(set, at)? {
+        0x1e => .Some(text_at(set, at + 8, u32_at(set, at + 4)?, wide)?),
+        0x1f => .Some(text_at(set, at + 8, u32_at(set, at + 4)? * 2, true)?),
+        0x0b => .Some(if u16_at(set, at + 4)? != 0 { "true" } else { "false" }),
+        _ => .None,
+    }
+}
+
+/// A NUL-terminated string. Label names, GUIDs and flags are ASCII, so other code pages may lose
+/// their non-ASCII letters.
+priv fn text_at(set: [u8], at: u64, len: u64, wide: bool) -> str fails { Damaged } {
+    if at > set.len || len > set.len - at { fail Damaged {} }
+    let bytes = set[at..at + len]
+    let text = if wide {
+        let units: Vec<u16> = []
+        for i in 0u64..len / 2 { units.push(bytes[i * 2].to_u16() | (bytes[i * 2 + 1].to_u16() << 8)) }
+        std.utf16.utf16_to_utf8_lossy(units)
+    } else {
+        std.text.from_utf8_lossy(bytes)
+    }
+    let end = text.find("\0") ?? text.len()
+    text[0..end].clone()
+}

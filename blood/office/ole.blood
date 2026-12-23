@@ -1,0 +1,144 @@
+/// Reads named streams of an OLE compound file ([MS-CFB]) with positioned reads.
+namespace office
+
+priv const END: u64 = 0xfffffffa
+priv const NO_STREAM: u64 = 0xffffffff
+
+pub struct Ole {
+    sector: u64
+    mini_cutoff: u64
+    fat: Vec<u64>
+    directory: std.bytes.Bytes
+    mini_fat: std.bytes.Bytes
+    mini_start: u64
+}
+
+priv fn sector_at(sector: u64, id: u64) -> u64 { (id + 1) * sector }
+
+/// The next sector of a chain, read from the allocation table on disk.
+priv fn next_sector(fd: std.os.Fd, fat: [u64], sector: u64, id: u64) -> u64 needs { std.sys.Fs } fails { Damaged } {
+    let per = sector / 4
+    if id / per >= fat.len { fail Damaged {} }
+    u32_at(read_exact(fd, sector_at(sector, fat[id / per]) + (id % per) * 4, 4)?, 0)?
+}
+
+/// The bytes of the sector chain from `start`, stopping after `limit` bytes.
+priv fn read_chain(fd: std.os.Fd, fat: [u64], sector: u64, start: u64, limit: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Damaged } {
+    let out = std.bytes.Bytes.new()
+    let id = start
+    while id < END && out.len() < limit {
+        out.push_bytes(read_exact(fd, sector_at(sector, id), sector)?)
+        id = next_sector(fd, fat, sector, id)?
+    }
+    out
+}
+
+pub fn Ole.open(fd: std.os.Fd) -> Ole needs { std.sys.Fs } fails { Damaged } {
+    let head = read_exact(fd, 0, 512)?
+    if u64_at(head, 0)? != 0xe11ab1a1e011cfd0 { fail Damaged {} }
+    let shift = u16_at(head, 30)?
+    if shift != 9 && shift != 12 { fail Damaged {} }
+    let sector = 1u64 << shift
+    let fat: Vec<u64> = []
+    for i in 0u64..109 {
+        let id = u32_at(head, 76 + i * 4)?
+        if id < END { fat.push(id) }
+    }
+    // Files over about 7 MB list the rest of the table in a chain of their own.
+    let id = u32_at(head, 68)?
+    let left = u32_at(head, 72)?
+    while id < END && left > 0 {
+        let block = read_exact(fd, sector_at(sector, id), sector)?
+        for i in 0u64..sector / 4 - 1 {
+            let entry = u32_at(block, i * 4)?
+            if entry < END { fat.push(entry) }
+        }
+        id = u32_at(block, sector - 4)?
+        left -= 1
+        if fat.len() > 4194304 { fail Damaged {} }
+    }
+    let directory = read_chain(fd, fat, sector, u32_at(head, 48)?, DIRECTORY_LIMIT)?
+    let mini_fat = read_chain(fd, fat, sector, u32_at(head, 60)?, DIRECTORY_LIMIT)?
+    // The first entry is always the root storage (type 5).
+    if u16_at(directory, 66)? & 0xff != 5 { fail Damaged {} }
+    let mini_start = u32_at(directory, 116)?
+    Ole { sector, mini_cutoff: u32_at(head, 56)?, fat, directory, mini_fat, mini_start }
+}
+
+/// The directory entry of `name` inside the storage at `parent`.
+priv fn Ole.child(o: Ole, parent: u64, name: str) -> Option<u64> fails { Damaged } {
+    let d = o.directory.view_of()
+    let count = d.len / 128
+    if parent >= count { return .None }
+    let pending: Vec<u64> = [u32_at(d, parent * 128 + 76)?]
+    let visited: u64 = 0
+    while !pending.is_empty() {
+        let id = pending.pop() ?? NO_STREAM
+        if id == NO_STREAM { continue }
+        if id >= count { fail Damaged {} }
+        visited += 1
+        if visited > count { fail Damaged {} }
+        let entry = d[id * 128..id * 128 + 128]
+        if entry_named(entry, name)? { return .Some(id) }
+        pending.push(u32_at(entry, 68)?)
+        pending.push(u32_at(entry, 72)?)
+    }
+    .None
+}
+
+/// Every name this program looks up is ASCII.
+priv fn entry_named(entry: [u8], name: str) -> bool fails { Damaged } {
+    if u16_at(entry, 64)? != name.len() * 2 + 2 || name.len() > 31 { return false }
+    for i in 0u64..name.len() {
+        if u16_at(entry, i * 2)? != name.byte(i).to_u64() { return false }
+    }
+    true
+}
+
+pub fn Ole.find(o: Ole, names: [str]) -> Option<u64> fails { Damaged } {
+    let id: u64 = 0
+    for name in names {
+        let .Some(next) = o.child(id, name)? else { return .None }
+        id = next
+    }
+    .Some(id)
+}
+
+/// The bytes of the stream at `names`, or `None` when it is missing or unusable. A damaged
+/// directory fails.
+pub fn Ole.stream(o: Ole, fd: std.os.Fd, names: [str]) -> Option<std.bytes.Bytes> needs { std.sys.Fs } fails { Damaged } {
+    let .Some(id) = o.find(names)? else { return .None }
+    try { .Some(o.read_stream(fd, id)?) } catch { Damaged { .. } => .None }
+}
+
+priv fn Ole.read_stream(o: Ole, fd: std.os.Fd, id: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Damaged } {
+    let entry = o.directory.view_of()[id * 128..id * 128 + 128]
+    let start = u32_at(entry, 116)?
+    let size = u32_at(entry, 120)?
+    if size == 0 || size > METADATA_LIMIT { fail Damaged {} }
+    if size >= o.mini_cutoff {
+        let out = read_chain(fd, o.fat, o.sector, start, size)?
+        if out.len() < size { fail Damaged {} }
+        out.resize(size, 0)
+        return out
+    }
+    // Small streams live in 64-byte pieces of the root entry's own stream.
+    let out = std.bytes.Bytes.new()
+    let piece = start
+    let host = o.mini_start
+    let host_index: u64 = 0
+    while out.len() < size {
+        if piece >= END { fail Damaged {} }
+        let index = piece * 64 / o.sector
+        if index < host_index { host = o.mini_start; host_index = 0 }
+        while host_index < index {
+            host = next_sector(fd, o.fat, o.sector, host)?
+            host_index += 1
+            if host >= END { fail Damaged {} }
+        }
+        out.push_bytes(read_exact(fd, sector_at(o.sector, host) + piece * 64 % o.sector, 64)?)
+        piece = u32_at(o.mini_fat, piece * 4)?
+    }
+    out.resize(size, 0)
+    out
+}
