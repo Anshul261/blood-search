@@ -21,7 +21,7 @@ jobs:
       - name: Install native build and test dependencies
         run: |
           # Blood needs Clang 16 or newer, which Ubuntu 22.04 does not have.
-          if ! apt-cache show clang-18 >/dev/null 2>&1; then
+          if [ "${{ matrix.os }}" = ubuntu-22.04 ]; then
             curl --proto '=https' --tlsv1.2 -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
             echo "deb https://apt.llvm.org/jammy/ llvm-toolchain-jammy-18 main" | sudo tee /etc/apt/sources.list.d/llvm.list
           fi
