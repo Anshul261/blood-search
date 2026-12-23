@@ -6,11 +6,11 @@ The desktop, CLI and scheduled indexer require **no Python runtime**.
 - Blood `bfd` handles filesystem discovery and live filename matching.
 - Blood `bgrep` handles live content search and regular expressions.
 - SQLite provides a compact index for repeated filename lookups.
-- A small C++/GTK layer handles the launcher, process control and index management.
+- The launcher, command line, indexer and Office label reader are written in Blood.
+  They call two system C libraries: GTK 3 for the window and SQLite for the index.
 
-Blood tools are made by [Anomaly](https://anoma.ly). This is a **Blood-powered**
-application, not a claim that its launcher is written in Blood. The public Blood
-compiler is not available yet.
+Blood and its tools are made by [Anomaly](https://anoma.ly). The 0.5.0 package below
+is the last C++ build; the source here is Blood.
 
 ## Install
 
@@ -23,7 +23,7 @@ blood-search app
 ```
 
 The package targets Ubuntu 22.04+ and Debian 12+, x86-64. It bundles verified Blood
-binaries and uses system GTK, GLib, SQLite and C++ libraries. `ssearch` is an alias.
+binaries and uses system GTK, GLib and SQLite libraries. `ssearch` is an alias.
 There is no server, account, model, telemetry or per-query API fee.
 
 On first launch, select directories with `/folders` or **Settings → Choose folders**.
@@ -198,7 +198,7 @@ conditions shown. The red-lit blood-rain opening and production sources are in
 ## Build from source
 
 ```sh
-sudo apt install build-essential pkg-config libgtk-3-dev libsqlite3-dev libfontconfig1-dev
+sudo apt install clang lld make libgtk-3-dev libsqlite3-dev libfontconfig1-dev
 git clone https://github.com/Anshul261/blood-search.git
 cd blood-search
 make -C native
@@ -206,6 +206,10 @@ sh install.sh
 export PATH="$HOME/.local/bin:$PATH"
 blood-search doctor
 ```
+
+The build needs the [Blood compiler](https://github.com/anomalyco/blood#get-started),
+version 0.0.19, and Clang 16 or newer. Ubuntu 22.04 users can get Clang from
+[apt.llvm.org](https://apt.llvm.org).
 
 For source installs, install [bfd](https://blood-lang.org/bfd) and
 [bgrep](https://blood-lang.org/bgrep) separately. The source installer creates both

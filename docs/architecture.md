@@ -1,6 +1,6 @@
 # Architecture
 
-Blood Search is a compiled C++/GTK application with no Python runtime. It uses
+Blood Search is written in Blood and has no Python runtime. It uses
 Blood's native executables for filesystem discovery, live filename matching and
 content search, and SQLite for repeated indexed filename queries.
 There is no network service or model in the query path.
@@ -22,15 +22,27 @@ flowchart LR
 
 | File | Responsibility |
 | --- | --- |
-| [`native/core.cpp`](../native/core.cpp) | Blood process control, SQLite index, Unicode paths and scheduling |
-| [`native/options.cpp`](../native/options.cpp) | CLI parsing |
-| [`native/cli.cpp`](../native/cli.cpp) | Small compiled CLI; does not load GTK |
-| [`native/gui.cpp`](../native/gui.cpp) | Compiled GTK launcher, slash commands and asynchronous jobs |
-| [`native/labels.cpp`](../native/labels.cpp), [`native/office.cpp`](../native/office.cpp) | `blood-search-office`, the sensitivity label reader built on libgsf |
+| [`blood/engine/`](../blood/engine/) | Index, search, child processes, Unicode paths, labels and scheduling |
+| [`blood/cli/`](../blood/cli/) | `blood-search`, the command line; does not load GTK |
+| [`blood/launcher/`](../blood/launcher/) | `blood-search-ui`, the GTK launcher and its slash commands |
+| [`blood/office/`](../blood/office/) | `blood-search-office`, the sensitivity label reader |
+| [`native/Makefile`](../native/Makefile) | Builds the three programs |
 | [`packaging/build_deb.py`](../packaging/build_deb.py) | Checksum-verified Blood downloads and Debian packaging |
 | [`demo/`](../demo/) | Generated corpus, real UI recording and video editing |
 | [`windows-preview/`](../windows-preview/) | Separate WPF UI prototype with sample data |
 | [`reference/python/`](../reference/python/) | Unshipped reference for differential tests and historical demos |
+
+## What is not Blood
+
+Two system C libraries are called from Blood:
+
+- SQLite, for the index. Blood's own SQLite port has no trigram tokenizer, and
+  existing indexes must keep working.
+- GTK 3, for the window. Blood's `ui` library compiles its own C window code on
+  Linux and draws through `wgpu`, which Ubuntu and Debian do not package.
+
+A few libc calls are made directly, because `std.sys` cannot start a child whose
+arguments are not UTF-8 and also read its output with a time limit.
 
 ## Index format
 
@@ -48,9 +60,8 @@ The current SQLite `user_version` is `2`.
   search, and the next `index` adds it.
 
 Label reading runs in a separate `blood-search-office` process that `index`
-starts only for new or changed Office files, 256 files at a time. This keeps
-libgsf out of search startup, and a crash on a malformed file only marks
-that batch unreadable. Metadata locations follow [MS-OFFCRYPTO] 2.6: when
+starts only for new or changed Office files, 256 files at a time. A crash on
+a malformed file only marks that batch unreadable. Metadata locations follow [MS-OFFCRYPTO] 2.6: when
 `LabelInfo` has a label for a tenant, that tenant's custom properties are ignored.
 
 The index stores filenames and paths, not file contents or embeddings. Original
@@ -109,18 +120,17 @@ queries and fetches results in batches of 300.
 
 ## Desktop lifecycle
 
-GTK work runs on the main thread. SQLite queries and blocking operations run in
-GLib GTask workers, with completion on the main context. Cancellation interrupts
-obsolete SQLite queries. A new input clears old results so Enter cannot open a
-stale match.
+The launcher has one thread. GTK callbacks only queue events, and one loop acts on
+them. Searches, refreshes and setting changes run as separate `blood-search`
+processes; a new input stops the old search. It also clears old results so Enter
+cannot open a stale match.
 
 The app uses a per-index application ID. Another launch for the same database
 activates the existing window. Closing the launcher stops its UI process and
 terminates an indexer started by that window. Scheduled refresh is independent.
 
-The displayed duration covers execution and result collection. Indexed mode uses
-SQLite; live mode includes the Blood subprocess. It excludes the typing debounce
-and GTK paint time.
+The displayed duration covers starting the search process, execution and result
+collection. It excludes the typing debounce and GTK paint time.
 
 ## Text search
 

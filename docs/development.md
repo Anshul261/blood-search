@@ -2,18 +2,23 @@
 
 ## Requirements
 
-- C++17 compiler, Make and pkg-config
+- Blood compiler 0.0.19, Clang 16 or newer, LLD and Make
 - SQLite with FTS5 and the trigram tokenizer
 - Blood `bfd` and `bgrep`
-- GTK 3, GLib, SQLite, Fontconfig and libgsf development headers
+- GTK 3, SQLite and Fontconfig development packages
 - For headless desktop tests: Xvfb
 - For refresh scheduling: a systemd user session
 
 On Debian/Ubuntu, desktop libraries are available with:
 
 ```sh
-sudo apt install build-essential pkg-config libgtk-3-dev libsqlite3-dev libfontconfig1-dev libgsf-1-dev gir1.2-gsf-1 xvfb
+sudo apt install clang lld make libgtk-3-dev libsqlite3-dev libfontconfig1-dev gir1.2-gsf-1 xvfb
 ```
+
+Install Blood from its [repository](https://github.com/anomalyco/blood#get-started):
+`sh install.sh --version 0.0.19`. Blood is not stable before 1.0, so newer versions may
+need source changes. Ubuntu 22.04 has no Clang 16; use [apt.llvm.org](https://apt.llvm.org).
+`gir1.2-gsf-1` is only for tests, which write Office files with libgsf.
 
 Install the native search tools using the official
 [bfd](https://blood-lang.org/bfd) and [bgrep](https://blood-lang.org/bgrep) instructions.
@@ -88,7 +93,7 @@ Both timings include process startup.
 python3 packaging/build_deb.py
 ```
 
-Build requirements are the C++/GTK toolchain, Python, `curl`, `dpkg-deb` and internet access. Output is
+Build requirements are the ones above, Python, `curl`, `dpkg-deb` and internet access. Output is
 `dist/blood-search_<version>_amd64.deb` plus a SHA-256 file.
 
 The builder:
@@ -98,7 +103,7 @@ The builder:
 - Records versions, URLs and digests in `blood-manifest.json`.
 - Includes the compiled CLI and GUI, GTK stylesheet, font, licenses and desktop launcher.
 - Contains no Python application files and has no Python runtime dependency.
-- Declares GTK, GLib, Fontconfig, SQLite, libstdc++ and glibc dependencies for apt.
+- Declares GTK, GLib, Fontconfig, SQLite and glibc dependencies for apt.
 - Installs both command aliases and replaces the pre-0.4 `super-search` package.
 
 Only explicitly listed files are bundled. The demo video, generated corpus,
@@ -121,13 +126,14 @@ live under `usr/lib/super-search/bin`.
 The GitHub workflow installs Blood and GTK, runs the full suite under Xvfb, checks
 the source installer and builds a Debian artifact.
 
-The root `VERSION` file controls executable and package versions. A release should include
+The root `VERSION` file controls the package version. `blood/cli/version.blood` must say
+the same; `make` stops when it does not. A release should include
 the `.deb` and checksum. Demo videos are separate release assets so installers stay
 small. Update the README's versioned links when publishing another release.
 
-Release binaries use GCC 11 to avoid requiring the newer libstdc++ ABI from GCC 13.
+Builds target any x86-64 CPU. Set `BLOOD_CPU=x86-64-v3` for a build that needs AVX2.
 Inspect symbol versions with `readelf --version-info` when changing the toolchain.
-The reference build requires glibc 2.34 and GLIBCXX 3.4.29.
+The programs require glibc 2.34.
 
 ## Windows work
 

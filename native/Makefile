@@ -1,6 +1,9 @@
 BLOOD ?= blood
 # Portable x86-64, so packages also run on CPUs without AVX2.
 BLOOD_CPU ?= generic
+# Compact relocations would need glibc 2.36; Ubuntu 22.04 has 2.35.
+BLOOD_NO_RELR ?= 1
+export BLOOD_CPU BLOOD_NO_RELR
 BUILD := ../build/native
 VERSION := $(shell cat ../VERSION)
 ENGINE := $(wildcard ../blood/engine/*.blood)
@@ -12,7 +15,7 @@ $(BUILD):
 	mkdir -p $@
 
 define compile
-cd ../blood && BLOOD_CPU=$(BLOOD_CPU) $(BLOOD) build $(1) -o $(abspath $@)
+cd ../blood && $(BLOOD) build $(1) -o $(abspath $@)
 strip $@
 endef
 

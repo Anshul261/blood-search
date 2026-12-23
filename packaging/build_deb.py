@@ -60,6 +60,8 @@ def build(output):
         for name in ("blood-search", "blood-search-ui", "blood-search-office"):
             shutil.copy2(ROOT / "build/native" / name, app / name)
             (app / name).chmod(0o755)
+            if b"GLIBC_ABI_DT_RELR" in (app / name).read_bytes():
+                raise RuntimeError(f"{name} needs glibc 2.36. Build it with BLOOD_NO_RELR=1.")
         for name in ("desktop.css", "Geist.ttf", "Geist-OFL.txt"):
             shutil.copy2(ROOT / "assets" / name, assets / name)
         binaries = app / "bin"
@@ -89,14 +91,13 @@ def build(output):
             "Maintainer: Anshul Raj <Anshul261@users.noreply.github.com>\n"
             "Section: utils\nPriority: optional\n"
             f"Installed-Size: {(installed + 1023) // 1024}\n"
-            "Depends: libc6 (>= 2.34), libstdc++6 (>= 11), libgcc-s1, "
-            "libsqlite3-0 (>= 3.34), libfontconfig1, libgsf-1-114, "
+            "Depends: libc6 (>= 2.34), libsqlite3-0 (>= 3.34), libfontconfig1, "
             "libgtk-3-0 (>= 3.24) | libgtk-3-0t64 (>= 3.24), "
             "libglib2.0-0 (>= 2.56) | libglib2.0-0t64 (>= 2.56)\n"
             "Recommends: systemd, dbus-user-session\n"
             "Homepage: https://github.com/Anshul261/blood-search\n"
             "Description: Blood Search, local file search with a compact index\n"
-            " Compiled native GTK application and CLI using Blood's bfd and bgrep.\n"
+            " Native GTK application and CLI written in Blood, using its bfd and bgrep.\n"
             " No Python runtime is required.\n"
             " Includes optional per-user scheduled refreshes. No cloud service.\n"
         )
