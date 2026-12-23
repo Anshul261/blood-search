@@ -172,9 +172,22 @@ against the **same SQLite file**, checks byte-identical results, and includes
 process startup. It also verifies both indexers produce the same fingerprint.
 See [recorded measurements](docs/native-measurements.json).
 
-The separate live-scan test returned the same three paths across 41 warm runs:
-Blood Search `live` **10.47 ms**, fd 10.5.2 **26.20 ms**, GNU find 4.9.0 **25.83 ms**.
-That is **2.50× lower latency than fd** and **2.47× lower than GNU find** on this
+The native build in that test was the C++ version. The Blood version replaced it and
+was compared with it on another set of 100,000 generated files. Both return the same
+bytes and build the same index:
+
+| Task | C++ | Blood |
+| --- | ---: | ---: |
+| Search: two letters | 40.3 ms | 11.2 ms |
+| Search: common name | 7.05 ms | 2.05 ms |
+| Search: rare name | 1.00 ms | 0.71 ms |
+| Build the index | 428 ms | 374 ms |
+
+[Raw samples](docs/cpp-vs-blood.json) and [script](benchmarks/cpp_vs_blood.py).
+
+The separate live-scan test returned the same three paths across 201 warm runs:
+Blood Search `live` **7.22 ms**, fd 10.5.2 **13.83 ms**, GNU find 4.9.0 **20.68 ms**.
+That is **1.91× lower latency than fd** and **2.86× lower than GNU find** on this
 fixture. No filename index was used in that comparison.
 [Commands, versions and raw samples](docs/live-comparison.json).
 

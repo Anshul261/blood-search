@@ -1,47 +1,48 @@
 # Demo video and comparison methods
 
-The current demo (v6) is **30 seconds** long. It records the compiled native app,
-including sensitivity labels, on a generated 100,000-file home folder.
+The current demo (v7) is **36.4 seconds** long. It records the Blood build of the
+app on a generated 100,000-file home folder.
 
 | Scene | Length | What it shows |
 | --- | ---: | --- |
 | Opening | 2.5 s | Wordmark and tagline |
+| Blood native | 4.4 s | Lines of Blood, and the parts written in it |
 | Search | 3.6 s | `invoice`, select, copy the path |
-| Commands | 4.1 s | `/`, Tab completes `/name`, then `proposal` |
 | Live search | 2.8 s | `/live invoice` through Blood's bfd |
-| Labels | 8.2 s | `/protected`, marked results, `/hide on`, the same search again |
-| Proof | 5.2 s | Live-scan medians for Blood Search, fd and GNU find |
-| Outro | 3.6 s | Name and credits |
+| Labels | 5.9 s | Marked results, `/hide on`, the same search again |
+| C++ and Blood | 5.0 s | Medians for three searches and the index build |
+| fd and GNU find | 4.4 s | Live-scan medians |
+| Size | 4.4 s | Download, programs and index |
+| Outro | 3.4 s | Name and credits |
 
-Outputs: `blood-search-demo-landscape-v6.mp4` (1920 × 1080) and
-`blood-search-demo-portrait-v6.mp4` (1080 × 1350, for the X feed). Both use H.264
+Outputs: `blood-search-demo-landscape-v7.mp4` (1920 × 1080) and
+`blood-search-demo-portrait-v7.mp4` (1080 × 1350, for the X feed). Both use H.264
 High, 30 fps, AAC stereo, BT.709 color and MP4 fast start.
 
-What changed from v5:
+What changed from v6:
 
-- The whole app window is shown sharp. v5 cropped corners of it and enlarged them
-  about 2.5×. The window is recorded at 540 points wide at 2× and shown at 90%.
-- Results show real-looking home folders (`/home/demo/Work/...`). v5 showed a
-  temporary build path.
-- The app runs in dark mode, with no jagged border and one footer line.
-- The indexed-lookup comparison with the old Python version is no longer shown.
-  It compared the app with itself. The fd and GNU find comparison remains.
-- Key presses that change state (Ctrl+Shift+C, Tab, Enter) appear as captions.
-- The opening is drawn in 2D. The Blender rain from v5 is no longer used.
+- The footage shows the Blood launcher. v6 showed the C++ one.
+- New scenes cover the rewrite, the C++ comparison and the size.
+- The fd and GNU find numbers were measured again with the Blood build.
+- The slash-command scene is out and the labels scene is shorter.
+
+Sizes come from the `.deb` passed to the renderer, and the line count from the
+sources in `blood/`, so they match the build that was recorded. SQLite and GTK 3 are
+C libraries from the system, and the video says so.
 
 Application footage plays at 1×. Only the pauses between takes are cut.
 
 ## Background music
 
 The original 96 BPM electronic score combines sustained chords, a repeating
-melody, bass, kick and light percussion. The beat runs from the first app scene
+melody, bass, kick and light percussion. The beat runs from the second scene
 until the outro. One falling drop sound marks the opening. The mix targets
 -16 LUFS with a -1.5 dBTP ceiling. It uses no third-party samples.
 
 ## Indexed lookup
 
-This is the published native-vs-Python application benchmark. The v6 video no
-longer shows it:
+This is the published native-vs-Python application benchmark. The video no
+longer shows it. The native build here was the C++ version:
 
 | Implementation | Median |
 | --- | ---: |
@@ -55,6 +56,30 @@ and [`benchmarks/native.py`](../benchmarks/native.py).
 
 This comparison does not compare an indexed lookup to a filesystem walk.
 
+## C++ and Blood
+
+[`benchmarks/cpp_vs_blood.py`](../benchmarks/cpp_vs_blood.py) runs the last C++ build
+(commit `3a1cab7`) and the packaged Blood build on the demo's generated files.
+
+| Task | Matches | C++ | Blood |
+| --- | ---: | ---: | ---: |
+| `find py` | 15,110 | 40.35 ms | 11.22 ms |
+| `find img --name` | 8,268 | 7.05 ms | 2.05 ms |
+| `find invoice` | 3 | 1.00 ms | 0.71 ms |
+| `index` | | 428 ms | 374 ms |
+
+Each search ran 41 times per program in random order after two warmup rounds, and
+the index was built five times. Startup is included. Every search returned the same
+bytes, and both indexes have the same fingerprint and size. These times are for the
+command. The launcher runs each search as its own process, so its displayed time on
+small searches is higher than in the C++ launcher.
+See [raw samples](cpp-vs-blood.json).
+
+The gain depends on the paths. The video says "up to 3.5×" because three runs on the
+short demo paths gave 3.5× to 3.6× for `py`. The same files in a folder with a path
+about 100 characters longer gave 4.4× to 4.6×, and an index of 30.5 MB instead of
+10.8 MB.
+
 ## Live filename search
 
 This separate test measures fresh filesystem walks with warm OS caches.
@@ -62,12 +87,12 @@ No timed command uses a filename index.
 
 | Program | Median |
 | --- | ---: |
-| Blood Search v0.5 `live`, using bundled bfd 0.1.2 | 10.47 ms |
-| fd 10.5.2 | 26.20 ms |
-| GNU find 4.9.0 | 25.83 ms |
+| Blood Search v0.5 `live`, using bundled bfd 0.1.2 | 7.22 ms |
+| fd 10.5.2 | 13.83 ms |
+| GNU find 4.9.0 | 20.68 ms |
 
-On this fixture, Blood Search's median latency was **2.50× lower than fd** and
-**2.47× lower than GNU find**.
+On this fixture, Blood Search's median latency was **1.91× lower than fd** and
+**2.86× lower than GNU find**.
 
 Conditions:
 
@@ -77,11 +102,11 @@ Conditions:
 - Regular files and symlinks included; hidden/ignore filtering disabled.
 - NUL-separated output captured for every program.
 - Every result count and path set checked against the same expected result.
-- Two excluded warmup rounds, then 41 measured rounds in randomized order.
+- Two excluded warmup rounds, then 201 measured rounds in randomized order.
 - Process startup included. Default worker settings.
 - `LC_ALL=C` applied to every program.
-- The tested Blood Search executable came from the shipped Debian package,
-  including its baseline x86-64 Blood binaries.
+- The tested Blood Search executable came from the Debian package,
+  built from the Blood sources for baseline x86-64.
 
 The fd executable came from the official v10.5.2 GNU/Linux release, the latest
 release found when this test ran. Its archive SHA-256 was checked before execution.
@@ -119,26 +144,26 @@ The proof scene uses separate fresh CLI launches from `docs/live-comparison.json
 
 ## Reproduce
 
-The recording runs in a container built from the dev image plus FFmpeg and xdotool.
-The renderer runs anywhere with Python 3, Pillow, NumPy, FFmpeg and the Geist font
-in `assets/`.
+The recording runs in an Ubuntu 24.04 container with `ffmpeg`, `xdotool`, `xvfb`,
+`python3-gi`, `gir1.2-gtk-3.0`, `gir1.2-gsf-1`, `libsqlite3-0` and `adwaita-icon-theme`.
+The renderer runs anywhere with Python 3, Pillow, NumPy, FFmpeg, `dpkg-deb` and the
+Geist font in `assets/`. `DEB` is the package to show and `APP` is the
+`usr/lib/super-search` folder unpacked from it.
 
 ```sh
-make -C native
-docker run --rm -u "$(id -u):$(id -g)" \
+docker run --init --rm -u "$(id -u):$(id -g)" --tmpfs /tmp:exec \
   --tmpfs /home/demo:uid=$(id -u),gid=$(id -g),size=2g,exec -e HOME=/home/demo \
   -e GDK_SCALE=2 -e GTK_THEME=Adwaita:dark -e NO_AT_BRIDGE=1 \
-  -v "$PWD:/src" -w /src -v "$(command -v bfd):/usr/local/bin/bfd:ro" \
-  -v "$(command -v bgrep):/usr/local/bin/bgrep:ro" IMAGE \
-  xvfb-run -a -s '-screen 0 1920x1440x24' python3 demo/record_native.py
+  -v "$PWD:/src" -w /src -v "$APP:/app:ro" IMAGE \
+  xvfb-run -a -s '-screen 0 1920x1440x24' \
+  python3 demo/record_native.py --native /app/blood-search
 
-python3 demo/render.py --format landscape --stills   # storyboard check
-python3 demo/render.py --format landscape
-python3 demo/render.py --format portrait
+python3 demo/render.py --format landscape --deb "$DEB" --stills   # storyboard check
+python3 demo/render.py --format landscape --deb "$DEB"
+python3 demo/render.py --format portrait --deb "$DEB"
 ```
 
-`IMAGE` needs the packages listed in [development](development.md), plus
-`ffmpeg` and `xdotool`. Outputs go to `dist/demo-v6`. To refresh the fd and GNU
+Outputs go to `dist/demo-v7`. To refresh the fd and GNU
 find numbers, run `benchmarks/compare_tools.py` as described above.
 
 The earlier videos are described in [historical demo notes](demo-v2.md); the v5

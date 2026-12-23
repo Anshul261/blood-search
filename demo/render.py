@@ -7,20 +7,21 @@ import json
 import math
 from pathlib import Path
 import subprocess
+import tarfile
 import wave
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "dist/demo-v6"
+OUTPUT = ROOT / "dist/demo-v7"
 FPS = 30
 BG = (10, 10, 10)
 INK = (242, 242, 242)
 MUTED = (150, 150, 150)
 RED = (211, 47, 47)
 RED_TEXT = (255, 112, 118)
-REVISION = "v6"
+REVISION = "v7"
 LOUDNESS_FILTER = "loudnorm=I=-16:TP=-1.5:LRA=7"
 SOURCE = (1920, 1440)
 
@@ -28,16 +29,17 @@ SOURCE = (1920, 1440)
 # App scenes play their source interval at 1x; only the pauses between takes are cut.
 SCENES = [
     ("intro", 2.5, None, "", []),
+    ("native", 4.4, None, "", []),
     ("search", 3.6, 0.5, "Find any file.", [(0, "Type a few letters. Copy the path.")]),
-    ("commands", 4.1, 4.4, "Stay on the keyboard.", [(0, "Type / for commands. Tab completes.")]),
     ("live", 2.8, 8.8, "Search the disk live.", [(0, "/live hands filename matching to Blood's bfd.")]),
-    ("labels", 8.2, 12.4, "Respect sensitivity labels.", [
-        (0, "/protected finds encrypted Office files."),
-        (2.2, "Labeled and encrypted files are marked."),
-        (4.2, "/hide on leaves them out of results."),
+    ("labels", 5.9, 14.6, "Respect sensitivity labels.", [
+        (0, "Labeled and encrypted files are marked."),
+        (2.0, "/hide on leaves them out of results."),
     ]),
-    ("proof", 5.2, None, "", []),
-    ("outro", 3.6, None, "", []),
+    ("rewrite", 5.0, None, "", []),
+    ("proof", 4.4, None, "", []),
+    ("small", 4.4, None, "", []),
+    ("outro", 3.4, None, "", []),
 ]
 DURATION = sum(scene[1] for scene in SCENES)
 APP_SCENES = [scene[0] for scene in SCENES if scene[2] is not None]
@@ -325,8 +327,102 @@ def intro(image, time, portrait, duration):
         droplet(image, blood_x, -80 + (landing + 80) * (time / impact) ** 2, 64)
     text(image, "Find any file in milliseconds.", width/2, tag_y, 44 if portrait else 46,
          anchor="ma", alpha=ease((time - 1.0) / .35) * out)
-    text(image, "Built on Blood's bfd + bgrep.", width/2, tag_y + 70, 32 if portrait else 34,
+    text(image, "Now Blood native.", width/2, tag_y + 70, 32 if portrait else 34,
          RED_TEXT, anchor="ma", alpha=ease((time - 1.25) / .35) * out)
+
+
+def facts(deb, index_bytes):
+    """Sizes come from the package itself and line counts from the sources."""
+    with subprocess.Popen(["dpkg-deb", "--fsys-tarfile", str(deb)], stdout=subprocess.PIPE) as process:
+        with tarfile.open(fileobj=process.stdout, mode="r|") as archive:
+            files = {Path(member.name).name: member.size for member in archive if member.isfile()}
+    return {"download": deb.stat().st_size, "installed": sum(files.values()), "index": index_bytes,
+            "command": files["blood-search"], "launcher": files["blood-search-ui"],
+            "lines": sum(len(path.read_text().splitlines()) for path in (ROOT / "blood").glob("[a-z]*/*.blood"))}
+
+
+def native(image, time, sizes, portrait, duration):
+    width, height = image.size
+    alpha = ease(time / .3) * ease((duration - time) / .25)
+    margin = 66 if portrait else 160
+    brand(image, margin, 56 if portrait else 84, alpha)
+    size = 118 if portrait else 150
+    top = 170 if portrait else 190
+    mask = lettering_mask("Blood native.", size, 600)
+    liquid_lettering(image, "Blood native.", margin + mask.width/2, top, size, ease((time - .1) / .9), time*4, alpha=alpha)
+    y = top + mask.height + (40 if portrait else 44)
+    text(image, f"{sizes['lines']:,} lines of Blood. 0 lines of C++.", margin, y, 42 if portrait else 46, weight=500,
+         alpha=alpha * ease((time - .5) / .3))
+    rows = [("Search command", "Blood"), ("Launcher", "Blood"), ("Office label reader", "Blood"),
+            ("Live search: bfd + bgrep", "Blood")]
+    first, pitch = y + (130 if portrait else 120), 116 if portrait else 86
+    for index, (name, language) in enumerate(rows):
+        shown = alpha * ease((time - .8 - index*.18) / .3)
+        row = first + index*pitch
+        droplet(image, margin + 16, row + 22, 28, alpha=shown)
+        text(image, name, margin + 54, row, 36, weight=500, alpha=shown)
+        text(image, language, width - margin if portrait else margin + 760, row, 36, RED_TEXT, weight=500, anchor="ra",
+             alpha=shown)
+    paragraph(image, "SQLite and GTK 3 are the system's own C libraries.", margin, height - (130 if portrait else 100), 24,
+              width - 2*margin, MUTED, alpha=alpha)
+
+
+def small(image, time, sizes, portrait, duration):
+    width, height = image.size
+    alpha = ease(time / .3) * ease((duration - time) / .25)
+    margin = 66 if portrait else 160
+    brand(image, margin, 56 if portrait else 84, alpha)
+    y = paragraph(image, f"The whole app is a {sizes['download']/1e6:.0f} MB download.", margin, 150 if portrait else 190,
+                  72 if portrait else 80, width - 2*margin, weight=500, alpha=alpha)
+    text(image, "Search, launcher, label reader, bfd and bgrep.", margin, y + 12, 32 if portrait else 34, MUTED, alpha=alpha)
+    cards = [(f"{sizes['command']/1e3:.0f} KB", "Search command"), (f"{sizes['launcher']/1e3:.0f} KB", "Launcher"),
+             (f"{sizes['index']/1e6:.0f} MB", "Index of these 100,000 files")]
+    for index, (value, label) in enumerate(cards):
+        shown = alpha * ease((time - .4 - index*.2) / .35)
+        x, row = (margin, 480 + index*220) if portrait else (margin + index*(width - 2*margin)/3, 500)
+        text(image, value, x, row, 116 if portrait else 120, weight=600, alpha=shown)
+        text(image, label, x + 4, row + (138 if portrait else 150), 32 if portrait else 34, MUTED, alpha=shown)
+    paragraph(image, f"{sizes['installed']/1e6:.1f} MB installed. Uses the system's SQLite and GTK 3. Longer paths make a larger index.", margin,
+              height - (130 if portrait else 100), 24, width - 2*margin, MUTED, alpha=alpha)
+
+
+def rewrite(image, time, versions, portrait, duration):
+    """C++ and Blood medians. Each pair is drawn against its own C++ time."""
+    width, height = image.size
+    alpha = ease(time / .3) * ease((duration - time) / .25)
+    margin = 66 if portrait else 160
+    results = versions["results"]
+    best = max(value["cpp"]["median_ms"] / value["blood"]["median_ms"] for value in results.values())
+    brand(image, margin, 56 if portrait else 84, alpha)
+    y = paragraph(image, f"Up to {math.floor(best * 2) / 2:g}× faster than our C++ version.", margin, 130 if portrait else 160,
+                  64 if portrait else 76, width - 2*margin, weight=500, alpha=alpha)
+    paragraph(image, f"C++ before, Blood now. Same results on {versions['files']:,} files.", margin, y + 10,
+              32 if portrait else 34, width - 2*margin, MUTED, alpha=alpha)
+    top, pitch = (400, 196) if portrait else (360, 148)
+    plot = width - 2*margin
+    rows = [("Search: two letters", "two_letters"), ("Search: common name", "common_name"),
+            ("Search: rare name", "rare_name"), ("Build the index", "index_build")]
+    for index, (name, key) in enumerate(rows):
+        row = top + index*pitch
+        cpp, blood = (results[key][program]["median_ms"] for program in ("cpp", "blood"))
+        digits = 0 if cpp >= 100 else 1 if cpp >= 10 else 2
+        size = 32 if portrait else 34
+        text(image, name, margin, row, size, weight=500, alpha=alpha)
+        after = f"{blood:,.{digits}f} ms"
+        text(image, after, width - margin, row, size, RED_TEXT, weight=500, anchor="ra", alpha=alpha)
+        text(image, f"{cpp:,.{digits}f} ms  →", width - margin - font(size, 500).getlength(after) - 16, row, size,
+             MUTED, anchor="ra", alpha=alpha)
+        bars = Image.new("RGBA", image.size)
+        for line, (share, color) in enumerate(((1, (95, 95, 95)), (blood / cpp, RED))):
+            grow = ease((time - .35 - index*.12 - line*.35) / .6)
+            if grow > 0:
+                y = row + 54 + line*26
+                ImageDraw.Draw(bars).rounded_rectangle((margin, y, margin + max(8, plot*share*grow), y + 20), 6,
+                                                       fill=(*color, round(255 * alpha)))
+        image.paste(bars, (0, 0), bars)
+    footnote = (f"Medians of {versions['runs']} warm runs, {versions['index_builds']} for the index. "
+                "Each pair is drawn relative to C++.")
+    paragraph(image, footnote, margin, height - (130 if portrait else 90), 24, width - 2*margin, MUTED, alpha=alpha)
 
 
 def proof(image, time, live, portrait, duration):
@@ -359,9 +455,9 @@ def proof(image, time, live, portrait, duration):
             fill=(*color, round(255 * alpha)))
         image.paste(bar, (0, 0), bar)
     note = top + 3*pitch + (10 if portrait else 0)
-    text(image, f'Also {live["speedup_vs_find"]:.2f}× faster than GNU find.', margin, note,
+    text(image, f'Also {live["speedup_vs_find"]:.1f}× faster than GNU find.', margin, note,
          30 if portrait else 32, alpha=alpha * ease((time - 1.5) / .4))
-    footnote = "Median of 41 warm runs · same 3 paths checked every run · includes process startup"
+    footnote = f"Median of {live['runs']} warm runs · same 3 paths checked every run · includes process startup"
     paragraph(image, footnote, margin, height - (130 if portrait else 100), 24, width - 2*margin, MUTED,
               alpha=alpha)
 
@@ -376,7 +472,7 @@ def outro(image, time, portrait, duration):
     wordmark(image, width/2, top, 96 if portrait else 110, 1, 0, alpha=ease((time - .05)/.3) * out)
     step = 70 if portrait else 72
     rows = [("Fast local file search for Linux.", 40, INK),
-            ("Built on Blood's bfd + bgrep by Anomaly", 32, RED_TEXT),
+            ("Written in Blood, with bfd + bgrep by Anomaly", 32, RED_TEXT),
             ("@anomalyco   @opencode", 30, MUTED)]
     y = top + (170 if portrait else 190)
     for index, (value, size, color) in enumerate(rows):
@@ -391,7 +487,7 @@ def make_audio(path):
     samples = round(DURATION * rate)
     audio = np.zeros((samples, 2), dtype=np.float64)
     beat = 60 / 96
-    beat_in, beat_out = scene_start("search"), scene_start("outro")
+    beat_in, beat_out = scene_start("native"), scene_start("outro")
     chords = [(130.813, 155.563, 195.998), (103.826, 130.813, 155.563),
               (155.563, 195.998, 233.082), (116.541, 146.832, 174.614)]
     rng = np.random.default_rng(49)
@@ -480,12 +576,18 @@ def scene_at(time):
     return SCENES[-1], SCENES[-1][1]
 
 
-def draw_frame(time, shape, footage, events, offset, live):
+def draw_frame(time, shape, footage, events, offset, live, versions, sizes):
     portrait = shape == "portrait"
     image = Image.new("RGB", (1080, 1350) if portrait else (1920, 1080), BG)
     scene, local = scene_at(time)
     if scene[0] == "intro":
         intro(image, local, portrait, scene[1])
+    elif scene[0] == "native":
+        native(image, local, sizes, portrait, scene[1])
+    elif scene[0] == "small":
+        small(image, local, sizes, portrait, scene[1])
+    elif scene[0] == "rewrite":
+        rewrite(image, local, versions, portrait, scene[1])
     elif scene[0] == "proof":
         proof(image, local, live, portrait, scene[1])
     elif scene[0] == "outro":
@@ -495,19 +597,21 @@ def draw_frame(time, shape, footage, events, offset, live):
     return image
 
 
-def render(shape, output, stills=False):
+def render(shape, output, deb, stills=False):
     live = json.loads((ROOT / "docs/live-comparison.json").read_text())
+    versions = json.loads((ROOT / "docs/cpp-vs-blood.json").read_text())
     events = json.loads((output / "recording-events.json").read_text())
     # Event times count from the recorder's clock; this is where that clock's zero sits in the video.
-    offset = json.loads((output / "native-recording.json").read_text())["event_zero_in_video"]
+    recording = json.loads((output / "native-recording.json").read_text())
+    offset = recording["event_zero_in_video"]
+    sizes = facts(deb, recording["index_before_recording"]["bytes"])
     footage = Footage(output / "raw-app.mkv")
     if stills:
-        times = [1.6] + [scene_start(n) + d for n, d in (("search", 2.9), ("commands", 2.5),
-                 ("live", 2.0), ("labels", 1.8), ("labels", 3.6), ("labels", 6.8))] + \
-                [scene_start("proof") + 2.5, scene_start("outro") + 1.8]
+        times = [scene_start(n) + d for n, d in (("intro", 1.8), ("native", 2.8), ("search", 2.9), ("live", 2.0),
+                 ("labels", 1.6), ("labels", 5.4), ("rewrite", 2.8), ("proof", 2.5), ("small", 2.5), ("outro", 1.8))]
         thumbs = []
         for time in times:
-            frame = draw_frame(time, shape, footage, events, offset, live)
+            frame = draw_frame(time, shape, footage, events, offset, live, versions, sizes)
             frame.save(output / f"{shape}-{time:04.1f}.png")
             frame.thumbnail((480, 600))
             thumbs.append((time, frame))
@@ -538,12 +642,12 @@ def render(shape, output, stills=False):
         "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2",
         "-t", str(DURATION), "-movflags", "+faststart",
         "-metadata", "title=Blood Search | Fast local file search for Linux",
-        "-metadata", "comment=Native app recorded at 1x on generated demo files. Live-scan benchmark from docs/live-comparison.json.",
+        "-metadata", "comment=Native app recorded at 1x on generated demo files. Benchmarks from docs/cpp-vs-blood.json and docs/live-comparison.json.",
         str(target),
     ], stdin=subprocess.PIPE, stdout=log, stderr=log)
     try:
         for frame_index in range(round(DURATION*FPS)):
-            encoder.stdin.write(draw_frame(frame_index/FPS, shape, footage, events, offset, live).tobytes())
+            encoder.stdin.write(draw_frame(frame_index/FPS, shape, footage, events, offset, live, versions, sizes).tobytes())
         encoder.stdin.close()
         if encoder.wait(timeout=120):
             raise RuntimeError(f"Video encoding failed; see {log.name}")
@@ -560,6 +664,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--format", choices=("portrait", "landscape"), default="portrait")
     parser.add_argument("--output", type=Path, default=OUTPUT)
+    parser.add_argument("--deb", type=Path, help="The .deb whose sizes the video shows")
     parser.add_argument("--stills", action="store_true")
     parser.add_argument("--rescore", type=Path,
                         help="Replace a finished video's audio without re-encoding its picture.")
@@ -581,7 +686,9 @@ def main():
         ], check=True)
         print(target)
         return
-    render(args.format, args.output, args.stills)
+    if not args.deb:
+        parser.error("Pass --deb with the package to measure.")
+    render(args.format, args.output, args.deb, args.stills)
 
 
 if __name__ == "__main__":

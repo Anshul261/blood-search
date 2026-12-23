@@ -1,7 +1,8 @@
-Blood Search is native Linux, built with @opencode and Blood's bfd + bgrep from @anomalyco.
+Blood Search is now Blood native: the search command, launcher and label reader are all written in Blood, next to bfd + bgrep from @anomalyco. Built with @opencode.
 
-100k-file warm tests: 1.26 ms indexed lookup; 2.50x lower live-search latency than fd.
-
-Same results verified across 41 runs. Open source:
+On 100k files:
+- up to 3.5x faster than our C++ version
+- live search 1.9x faster than fd
+- the whole app is a 2 MB download
 
 https://github.com/Anshul261/blood-search

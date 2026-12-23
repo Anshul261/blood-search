@@ -2,6 +2,7 @@
 """Drive and record the compiled app on an isolated X11 display, checking every result."""
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -29,7 +30,7 @@ def main():
     parser.add_argument("--native", type=Path, default=ROOT / "build/native/blood-search")
     parser.add_argument("--home", type=Path, default=Path(os.environ["HOME"]))
     parser.add_argument("--db", type=Path, default=Path("/tmp/blood-search-demo.db"))
-    parser.add_argument("--output", type=Path, default=ROOT / "dist/demo-v6")
+    parser.add_argument("--output", type=Path, default=ROOT / "dist/demo-v7")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     cli = [str(args.native.resolve()), "--db", str(args.db)]
@@ -171,7 +172,8 @@ def main():
         first = re.findall(r"start: ([0-9.]+)", (args.output / "recorder.log").read_text())
         (args.output / "native-recording.json").write_text(json.dumps({
             "version": (ROOT / "VERSION").read_text().strip(),
-            "controller": "Python sends X11 key events; the app is the compiled native build.",
+            "controller": "Python sends X11 key events; the app is the compiled Blood build.",
+            "launcher_sha256": hashlib.sha256((args.native.resolve().parent / "blood-search-ui").read_bytes()).hexdigest(),
             "theme": os.environ.get("GTK_THEME", ""),
             "index_before_recording": info,
             "event_zero_in_video": round(start_epoch - float(first[0]), 4) if first and recorder else None,
