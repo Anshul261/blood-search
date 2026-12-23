@@ -14,6 +14,7 @@ pub extern service Posix {
     priv fn read(fd: i32, mut to: [u8]) -> i64 = "read"
     priv fn pread(fd: i32, mut to: [u8], at: i64) -> i64 = "pread"
     priv fn close(fd: i32) -> i32 = "close"
+    priv fn usleep(micros: u32) -> i32 = "usleep"
     priv fn waitpid(pid: i32, @ptr mut status: [i32], options: i32) -> i32 = "waitpid"
     priv fn kill(pid: i32, signal: i32) -> i32 = "kill"
     priv fn memfd(@ptr name: [u8], flags: u32) -> i32 = "memfd_create"
@@ -145,8 +146,7 @@ pub fn Child.wait(mut c: Child) -> i32 needs { Posix, std.sys.Clock } fails { Fa
         c.check()?
         let got = Posix.waitpid(c.pid, mut status, 1)
         if got == c.pid { break }
-        let none: [PollFd; 1] = [PollFd { fd: -1, events: 0, revents: 0 }]
-        let _ = Posix.poll(mut none, 1, 1)
+        let _ = Posix.usleep(100)
     }
     c.pid = -1
     if status[0] & 127 == 0 { (status[0] >> 8) & 255 } else { 128 + (status[0] & 127) }
@@ -178,6 +178,24 @@ pub fn Child.close(move c: Child) needs { Posix } {
         let status: [i32; 1] = [0]
         let _ = Posix.waitpid(pid, mut status, 0)
     }
+}
+
+/// The pipe [[Child.read]] takes output from, for programs that wait on several things at once.
+pub fn Child.output_fd(c: Child) -> i32 { c.output }
+
+/// Asks the program to end without waiting for it. Pass the result to [[reap]] later.
+pub fn Child.stop(move c: Child) -> i32 needs { Posix } {
+    let Child { pid, output, errors, .. } = move c
+    let _ = Posix.close(output)
+    let _ = Posix.close(errors)
+    if pid > 0 { let _ = Posix.kill(-pid, 15) }
+    pid
+}
+
+/// Whether a stopped program is gone.
+pub fn reap(pid: i32) -> bool needs { Posix } {
+    let status: [i32; 1] = [0]
+    pid <= 0 || Posix.waitpid(pid, mut status, 1) != 0
 }
 
 pub struct Outcome { code: i32, output: std.bytes.Bytes, errors: str }

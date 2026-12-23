@@ -1,0 +1,11 @@
+/// `blood-search-ui`: the desktop launcher. The program is Blood; GTK 3, which desktops already
+/// have, draws the window.
+Package {
+    name: "launcher"
+    entry: "launcher.main"
+    deps: [Dep { name: "engine", allow_ffi: true }]
+    ffi: Ffi {
+        symbols: ["g_*", "gtk_*", "gdk_*", "atk_object_set_name", "pango_ellipsize_mode_get_type", "FcConfigAppFontAddFile", "memcpy", "strlen", "launcher_*"]
+        linux: Link { libs: ["gtk-3", "gdk-3", "atk-1.0", "pango-1.0", "gdk_pixbuf-2.0", "gio-2.0", "gobject-2.0", "glib-2.0", "fontconfig"] }
+    }
+}

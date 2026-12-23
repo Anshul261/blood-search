@@ -1,0 +1,108 @@
+/// The launcher's own test, run by `--self-test` on a generated folder, and `--capture`.
+namespace launcher
+
+struct Check {
+    phase: u64 = 0
+    started: u64
+    done: bool = false
+    failure: str = ""
+}
+
+priv fn require(ok: bool, message: str) fails { engine.Failure } { if !ok { fail engine.Failure { message: message.clone() } } }
+
+/// Types `text` and lets the launcher react.
+priv fn App.type_text(mut a: App, text: str) needs { Gtk, engine.Sqlite, engine.Posix, std.sys.Host } {
+    a.complete(text)
+    a.drain()
+}
+
+priv fn only_result(a: App, name: str) -> bool needs { Gtk } { std.bytes.eq(engine.file_name(a.selected().path), name) }
+
+/// Moves the test on once the launcher has reached the state it waits for.
+fn Check.step(mut t: Check, mut a: App) needs { Gtk, engine.Sqlite, engine.Posix, std.sys.Host } fails { engine.Failure } {
+    require(std.sys.Clock.now() - t.started < 15000000000, "Native GUI self-test timed out in phase ${t.phase}.")?
+    let count = a.rows.len()
+    let hidden = if a.info is .Some(info) { info.hide_restricted } else { false }
+    match t.phase {
+        0 => {
+            let .Some(info) = a.info else { fail engine.Failure { message: "Fixture index is missing." } }
+            require(info.roots.len() == 1 && engine.is_file(engine.join(info.roots[0], ".blood-native-self-test")), "Native GUI self-test requires a generated fixture marker.")?
+            a.type_text("/")
+            require(a.rows.len() == 11, "Slash menu must contain eleven commands.")?
+            a.key(KEY_TAB, 0)?
+            a.drain()
+            require(a.input() == "/name ", "Tab completion failed.")?
+            let from: [i32; 1] = [0]
+            let to: [i32; 1] = [0]
+            require(Gtk.selected_text(a.ui.entry, mut from, mut to) == 0, "Tab must not select the completed prefix.")?
+            a.type_text("/name invoice")
+        }
+        1 => {
+            if count != 1 { return }
+            require(only_result(a, "invoice.txt"), "Wrong filename result.")?
+            a.type_text("notes")
+            require(a.rows.is_empty(), "Stale results must be cleared immediately.")?
+            a.type_text("does-not-exist")
+        }
+        2 => {
+            if !a.message().starts_with("0 matches") { return }
+            a.type_text("/refresh unexpected")
+            require(a.rows.is_empty(), "An invalid action must not match a command.")?
+            a.type_text("/help")
+            a.activate()?
+            a.drain()
+            require(a.input() == "/", "Help must display commands.")?
+            let .Some(info) = a.info else { return }
+            let fresh = engine.join(info.roots[0], "fresh.txt")
+            require(!engine.is_file(fresh), "Self-test will not overwrite an existing file.")?
+            engine.write_file(fresh, "Native GUI fixture\n")?
+            a.refresh([])?
+        }
+        3 => {
+            if a.busy() { return }
+            a.type_text("fresh")
+        }
+        4 => {
+            if count != 1 { return }
+            require(only_result(a, "fresh.txt"), "Refresh missed new file.")?
+            a.copy_path()
+            require(std.bytes.eq(take_bytes(Gtk.clipboard_wait(clipboard())), a.selected().path), "Clipboard path differs from selected file.")?
+            a.type_text("/labeled")
+        }
+        5 => {
+            if count != 1 { return }
+            require(only_result(a, "labeled.docx"), "Wrong labeled result.")?
+            let notes = engine.office_notes(a.database, [a.selected().path])?
+            require(notes.len() == 1 && notes[0] == "Label a1a1a1a1", "Labeled result must show its label ID.")?
+            a.type_text("/label ")
+            require(a.rows.len() == 1 && a.selected().token == "/label a1a1a1a1", "Label list is wrong.")?
+            a.activate()?
+            a.drain()
+            require(a.input() == "/label a1a1a1a1", "Choosing a label must search for it.")?
+            a.type_text("/hide on")
+            a.activate()?
+        }
+        6 => {
+            if a.busy() || !hidden { return }
+            a.type_text("labeled")
+        }
+        _ => {
+            if !a.message().starts_with("0 matches") { return }
+            require(a.message().contains("labeled files hidden"), "Hidden results must be reported.")?
+            try { std.sys.Stdio.write_out("{\"native_gui_checks\":17,\"passed\":true}\n")? } catch { e => fail engine.Failure { message: "${e}" } }
+            t.done = true
+        }
+    }
+    t.phase += 1
+}
+
+/// Saves a picture of the window once the search is done; `true` when saved.
+fn App.capture(a: App, path: [u8]) -> bool needs { Gtk } fails { engine.Failure } {
+    if a.typed > 0 || a.searching is .Some(_) { return false }
+    let pixels = Gtk.pixels(Gtk.surface(a.ui.window), 0, 0, Gtk.width(a.ui.window), Gtk.height(a.ui.window))
+    if pixels == 0 { fail engine.Failure { message: "Cannot capture the native window." } }
+    defer Gtk.unref(pixels)
+    let error: [u64; 1] = [0]
+    if Gtk.save_pixels(pixels, c(path), b"png\0", 0, 0, mut error) == 0 { fail engine.Failure { message: take_error(error[0]) } }
+    true
+}

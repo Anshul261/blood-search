@@ -1,0 +1,205 @@
+/// The part of GTK 3 the launcher uses. Objects are plain addresses; strings end in a NUL.
+namespace launcher
+
+pub extern service Gtk {
+    // Application and main loop
+    fn application_new(@ptr id: [u8], flags: i32) -> u64 = "gtk_application_new"
+    fn set_application_name(@ptr name: [u8]) = "g_set_application_name"
+    fn register(app: u64, cancellable: u64, error: u64) -> i32 = "g_application_register"
+    fn is_remote(app: u64) -> i32 = "g_application_get_is_remote"
+    fn activate(app: u64) = "g_application_activate"
+    fn bus(app: u64) -> u64 = "g_application_get_dbus_connection"
+    fn flush_bus(bus: u64, cancellable: u64, error: u64) -> i32 = "g_dbus_connection_flush_sync"
+    fn iterate(context: u64, block: i32) -> i32 = "g_main_context_iteration"
+    fn queue_new() -> u64 = "g_async_queue_new"
+    fn queue_push(queue: u64, event: u64) = "g_async_queue_push"
+    fn queue_pop(queue: u64) -> u64 = "g_async_queue_try_pop"
+    fn timeout(ms: u32, handler: u64, data: u64) -> u32 = "g_timeout_add"
+    fn on_unix_signal(signal: i32, handler: u64, data: u64) -> u32 = "g_unix_signal_add"
+    fn watch_fd(fd: i32, condition: i32, handler: u64, data: u64) -> u32 = "g_unix_fd_add"
+    fn remove_source(id: u32) -> i32 = "g_source_remove"
+    fn connect(object: u64, @ptr signal: [u8], handler: u64, data: u64, destroy: u64, flags: i32) -> u64 = "g_signal_connect_data"
+    // Objects, values and memory
+    fn set_data(object: u64, @ptr key: [u8], value: u64) = "g_object_set_data"
+    fn get_data(object: u64, @ptr key: [u8]) -> u64 = "g_object_get_data"
+    fn set_property(object: u64, @ptr name: [u8], @ptr value: [u64]) = "g_object_set_property"
+    fn unref(object: u64) = "g_object_unref"
+    fn value_init(@ptr mut value: [u64], kind: u64) -> u64 = "g_value_init"
+    fn value_set_string(@ptr mut value: [u64], @ptr text: [u8]) = "g_value_set_string"
+    fn value_set_enum(@ptr mut value: [u64], number: i32) = "g_value_set_enum"
+    fn value_unset(@ptr mut value: [u64]) = "g_value_unset"
+    fn free(memory: u64) = "g_free"
+    fn length(text: u64) -> u64 = "strlen"
+    fn copy(@ptr mut to: [u8], from: u64, len: u64) -> u64 = "memcpy"
+    fn copy_ints(@ptr mut to: [i32], from: u64, bytes: u64) -> u64 = "memcpy"
+    fn copy_words(@ptr mut to: [u64], from: u64, bytes: u64) -> u64 = "memcpy"
+    fn list_length(list: u64) -> u32 = "g_slist_length"
+    fn list_item(list: u64, i: u32) -> u64 = "g_slist_nth_data"
+    fn list_free(list: u64) = "g_slist_free"
+    // Window
+    fn application_window(app: u64) -> u64 = "gtk_application_window_new"
+    fn set_title(window: u64, @ptr title: [u8]) = "gtk_window_set_title"
+    fn set_default_size(window: u64, width: i32, height: i32) = "gtk_window_set_default_size"
+    fn set_position(window: u64, position: i32) = "gtk_window_set_position"
+    fn set_decorated(window: u64, on: i32) = "gtk_window_set_decorated"
+    fn set_type_hint(window: u64, hint: i32) = "gtk_window_set_type_hint"
+    fn set_keep_above(window: u64, on: i32) = "gtk_window_set_keep_above"
+    fn set_icon_name(window: u64, @ptr name: [u8]) = "gtk_window_set_icon_name"
+    fn window_size(window: u64, @ptr mut width: [i32], @ptr mut height: [i32]) = "gtk_window_get_size"
+    fn resize(window: u64, width: i32, height: i32) = "gtk_window_resize"
+    fn focus_of(window: u64) -> u64 = "gtk_window_get_focus"
+    fn present(window: u64) = "gtk_window_present"
+    fn close(window: u64) = "gtk_window_close"
+    fn event_key(event: u64, @ptr mut key: [u32]) -> i32 = "gdk_event_get_keyval"
+    fn event_state(event: u64, @ptr mut state: [u32]) -> i32 = "gdk_event_get_state"
+    // Widgets
+    fn size_request(widget: u64, width: i32, height: i32) = "gtk_widget_set_size_request"
+    fn show_all(widget: u64) = "gtk_widget_show_all"
+    fn no_show_all(widget: u64, on: i32) = "gtk_widget_set_no_show_all"
+    fn set_visible(widget: u64, on: i32) = "gtk_widget_set_visible"
+    fn is_visible(widget: u64) -> i32 = "gtk_widget_get_visible"
+    fn set_sensitive(widget: u64, on: i32) = "gtk_widget_set_sensitive"
+    fn set_tooltip(widget: u64, @ptr text: [u8]) = "gtk_widget_set_tooltip_text"
+    fn grab_focus(widget: u64) = "gtk_widget_grab_focus"
+    fn style_of(widget: u64) -> u64 = "gtk_widget_get_style_context"
+    fn add_class(style: u64, @ptr name: [u8]) = "gtk_style_context_add_class"
+    fn accessible(widget: u64) -> u64 = "gtk_widget_get_accessible"
+    fn accessible_name(object: u64, @ptr name: [u8]) = "atk_object_set_name"
+    fn container_add(container: u64, child: u64) = "gtk_container_add"
+    fn border_width(container: u64, width: u32) = "gtk_container_set_border_width"
+    fn box_new(orientation: i32, spacing: i32) -> u64 = "gtk_box_new"
+    fn box_pack(box: u64, child: u64, expand: i32, fill: i32, padding: u32) = "gtk_box_pack_start"
+    fn button_new(@ptr text: [u8]) -> u64 = "gtk_button_new_with_label"
+    fn check_new(@ptr text: [u8]) -> u64 = "gtk_check_button_new_with_label"
+    fn set_checked(button: u64, on: i32) = "gtk_toggle_button_set_active"
+    fn is_checked(button: u64) -> i32 = "gtk_toggle_button_get_active"
+    fn label_new(@ptr text: [u8]) -> u64 = "gtk_label_new"
+    fn label_text(label: u64, @ptr text: [u8]) = "gtk_label_set_text"
+    fn label_get(label: u64) -> u64 = "gtk_label_get_text"
+    fn label_align(label: u64, x: f32) = "gtk_label_set_xalign"
+    fn label_wrap(label: u64, on: i32) = "gtk_label_set_line_wrap"
+    fn label_width(label: u64, characters: i32) = "gtk_label_set_max_width_chars"
+    fn label_ellipsize(label: u64, mode: i32) = "gtk_label_set_ellipsize"
+    fn popover_new(relative_to: u64) -> u64 = "gtk_popover_new"
+    fn popover_open(popover: u64) = "gtk_popover_popup"
+    fn popover_close(popover: u64) = "gtk_popover_popdown"
+    fn search_entry() -> u64 = "gtk_search_entry_new"
+    fn entry_hint(entry: u64, @ptr text: [u8]) = "gtk_entry_set_placeholder_text"
+    fn entry_get(entry: u64) -> u64 = "gtk_entry_get_text"
+    fn entry_set(entry: u64, @ptr text: [u8]) = "gtk_entry_set_text"
+    fn set_cursor(entry: u64, position: i32) = "gtk_editable_set_position"
+    fn select_text(entry: u64, from: i32, to: i32) = "gtk_editable_select_region"
+    fn selected_text(entry: u64, @ptr mut from: [i32], @ptr mut to: [i32]) -> i32 = "gtk_editable_get_selection_bounds"
+    // Result list
+    fn store_new(columns: i32, @ptr kinds: [u64]) -> u64 = "gtk_list_store_newv"
+    fn store_insert(store: u64, @ptr mut row: [u64], at: i32, @ptr columns: [i32], @ptr values: [u64], count: i32) = "gtk_list_store_insert_with_valuesv"
+    fn store_clear(store: u64) = "gtk_list_store_clear"
+    fn tree_new(model: u64) -> u64 = "gtk_tree_view_new_with_model"
+    fn tree_search(tree: u64, on: i32) = "gtk_tree_view_set_enable_search"
+    fn tree_headers(tree: u64, on: i32) = "gtk_tree_view_set_headers_visible"
+    fn tree_append(tree: u64, column: u64) -> i32 = "gtk_tree_view_append_column"
+    fn tree_selection(tree: u64) -> u64 = "gtk_tree_view_get_selection"
+    fn tree_scroll_to(tree: u64, path: u64, column: u64, align: i32, row: f32, col: f32) = "gtk_tree_view_scroll_to_cell"
+    fn selected(selection: u64, model: u64, @ptr mut row: [u64]) -> i32 = "gtk_tree_selection_get_selected"
+    fn select_path(selection: u64, path: u64) = "gtk_tree_selection_select_path"
+    fn path_at(@ptr indices: [i32], count: u64) -> u64 = "gtk_tree_path_new_from_indicesv"
+    fn path_of(model: u64, @ptr mut row: [u64]) -> u64 = "gtk_tree_model_get_path"
+    fn path_indices(path: u64) -> u64 = "gtk_tree_path_get_indices"
+    fn path_free(path: u64) = "gtk_tree_path_free"
+    fn text_cell() -> u64 = "gtk_cell_renderer_text_new"
+    fn cell_padding(cell: u64, x: i32, y: i32) = "gtk_cell_renderer_set_padding"
+    fn ellipsize_type() -> u64 = "pango_ellipsize_mode_get_type"
+    fn column_new() -> u64 = "gtk_tree_view_column_new"
+    fn column_pack(column: u64, cell: u64, expand: i32) = "gtk_tree_view_column_pack_start"
+    fn column_attribute(column: u64, cell: u64, @ptr name: [u8], from: i32) = "gtk_tree_view_column_add_attribute"
+    fn column_expand(column: u64, on: i32) = "gtk_tree_view_column_set_expand"
+    fn column_sizing(column: u64, mode: i32) = "gtk_tree_view_column_set_sizing"
+    fn scrolled_new(horizontal: u64, vertical: u64) -> u64 = "gtk_scrolled_window_new"
+    fn scrolled_policy(scrolled: u64, horizontal: i32, vertical: i32) = "gtk_scrolled_window_set_policy"
+    fn scrolled_min_height(scrolled: u64, height: i32) = "gtk_scrolled_window_set_min_content_height"
+    // Folder dialog, clipboard, opening files
+    fn chooser_new(@ptr title: [u8], parent: u64, action: i32, @ptr accept: [u8], @ptr cancel: [u8]) -> u64 = "gtk_file_chooser_native_new"
+    fn chooser_run(chooser: u64) -> i32 = "gtk_native_dialog_run"
+    fn chooser_many(chooser: u64, on: i32) = "gtk_file_chooser_set_select_multiple"
+    fn chooser_hidden(chooser: u64, on: i32) = "gtk_file_chooser_set_show_hidden"
+    fn chooser_folder(chooser: u64, @ptr path: [u8]) -> i32 = "gtk_file_chooser_set_current_folder"
+    fn chooser_paths(chooser: u64) -> u64 = "gtk_file_chooser_get_filenames"
+    fn clipboard(selection: u64) -> u64 = "gtk_clipboard_get"
+    fn clipboard_set(clipboard: u64, @ptr text: [u8], len: i32) = "gtk_clipboard_set_text"
+    fn clipboard_wait(clipboard: u64) -> u64 = "gtk_clipboard_wait_for_text"
+    fn file_at(@ptr path: [u8]) -> u64 = "g_file_new_for_path"
+    fn file_uri(file: u64) -> u64 = "g_file_get_uri"
+    fn open_uri(uri: u64, context: u64, @ptr mut error: [u64]) -> i32 = "g_app_info_launch_default_for_uri"
+    fn error_free(error: u64) = "g_error_free"
+    // Style and screenshots
+    fn add_font(config: u64, @ptr path: [u8]) -> i32 = "FcConfigAppFontAddFile"
+    fn css_new() -> u64 = "gtk_css_provider_new"
+    fn css_load(css: u64, @ptr path: [u8], @ptr mut error: [u64]) -> i32 = "gtk_css_provider_load_from_path"
+    fn screen() -> u64 = "gdk_screen_get_default"
+    fn use_css(screen: u64, css: u64, priority: u32) = "gtk_style_context_add_provider_for_screen"
+    fn surface(widget: u64) -> u64 = "gtk_widget_get_window"
+    fn width(widget: u64) -> i32 = "gtk_widget_get_allocated_width"
+    fn height(widget: u64) -> i32 = "gtk_widget_get_allocated_height"
+    fn pixels(surface: u64, x: i32, y: i32, width: i32, height: i32) -> u64 = "gdk_pixbuf_get_from_window"
+    fn save_pixels(pixels: u64, @ptr path: [u8], @ptr kind: [u8], keys: u64, values: u64, @ptr mut error: [u64]) -> i32 = "gdk_pixbuf_savev"
+    // This program's callbacks, in events.blood
+    @c_symbol("launcher_signal") fn signal_handler() -> std.ffi.CFn<fn(u64, u64)>
+    @c_symbol("launcher_row") fn row_handler() -> std.ffi.CFn<fn(u64, u64, u64, u64)>
+    @c_symbol("launcher_closed") fn closed_handler() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("launcher_key") fn key_handler() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+    @c_symbol("launcher_output") fn output_handler() -> std.ffi.CFn<fn(i32, i32, u64) -> i32>
+    @c_symbol("launcher_typed") fn typed_handler() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("launcher_check") fn check_handler() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("launcher_step") fn step_handler() -> std.ffi.CFn<fn(u64) -> i32>
+    @c_symbol("launcher_quit") fn quit_handler() -> std.ffi.CFn<fn(u64) -> i32>
+}
+
+/// `text` for C: cut at the first NUL and ended with one.
+pub fn c(text: [u8]) -> Vec<u8> {
+    let out = text[..std.bytes.find_byte(text, 0, text.len, 0)].to_vec()
+    out.push(0)
+    out
+}
+
+/// A copy of the C string at `address`, empty for a null one.
+pub fn bytes_at(address: u64) -> Vec<u8> needs { Gtk } {
+    if address == 0 { return [] }
+    let len = Gtk.length(address)
+    let out: Vec<u8> = std.Vec.filled(len, 0u8)
+    let _ = Gtk.copy(mut out, address, len)
+    out
+}
+
+/// [[bytes_at]] for a string this program must free.
+pub fn take_bytes(address: u64) -> Vec<u8> needs { Gtk } {
+    let out = bytes_at(address)
+    Gtk.free(address)
+    out
+}
+
+/// The message of the `GError` at `error`, which is freed.
+pub fn take_error(error: u64) -> str needs { Gtk } {
+    if error == 0 { return "unknown error" }
+    let fields: [u64; 2] = [0, 0]
+    let _ = Gtk.copy_words(mut fields, error, 16)
+    let message = engine.display(bytes_at(fields[1]))
+    Gtk.error_free(error)
+    message
+}
+
+/// `raw` as Pango markup.
+pub fn escape(raw: [u8]) -> str {
+    let out = ""
+    let text = engine.display(raw)
+    let from: u64 = 0
+    for i in 0u64..text.len() {
+        let c = text.byte(i)
+        let instead = if c == '&' { "&amp;" } else if c == '<' { "&lt;" } else if c == '>' { "&gt;" } else if c < 32 || c == 127 { " " } else { "" }
+        if instead.is_empty() { continue }
+        out.push(text[from..i])
+        out.push(instead)
+        from = i + 1
+    }
+    out.push(text[from..])
+    out
+}

@@ -1,0 +1,93 @@
+/// `blood-search-ui`: a window to find files, open them and keep the index fresh.
+namespace launcher
+
+struct Options {
+    database: Vec<u8>
+    self_test: bool = false
+    /// Print the refresh timer's state and end.
+    schedule: bool = false
+    /// Save a picture of the window here and end.
+    capture: Vec<u8> = []
+    query: str = ""
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { Gtk, engine.Sqlite, engine.Posix } {
+        engine.private_files()
+        try { start(parse()?)? } catch {
+            engine.Failure { message } => {
+                std.sys.Stdio.eprintln("blood-search: ${message}")
+                2
+            }
+        }
+    }
+}
+
+priv fn parse() -> Options needs { engine.Posix, std.sys.Env } fails { engine.Failure } {
+    let o = Options { database: engine.default_database()? }
+    let args = std.os.args_bytes()
+    let i: u64 = 0
+    while i < args.len() {
+        let name = engine.display(args[i])
+        i += 1
+        if name == "app" { continue }
+        if name == "--self-test" { o.self_test = true; continue }
+        if name == "--schedule" { o.schedule = true; continue }
+        if name != "--db" && name != "--capture" && name != "--query" { fail engine.Failure { message: "Unknown option: ${name}" } }
+        if i == args.len() { fail engine.Failure { message: "Missing value for ${name}" } }
+        let value = args[i].view_of().to_vec()
+        i += 1
+        if name == "--db" { o.database = engine.absolute(value)? } else if name == "--capture" { o.capture = value } else { o.query = engine.display(value) }
+    }
+    o
+}
+
+priv fn start(o: Options) -> u8 needs { Gtk, engine.Sqlite, engine.Posix, std.sys.Host } fails { engine.Failure } {
+    if o.schedule {
+        engine.migrate_schedule(o.database)?
+        let state = engine.schedule_status(o.database)
+        let word = if !state.available { "unavailable" } else if state.enabled && state.active { "on" } else { "off" }
+        std.sys.Stdio.write_out(word) catch { std.sys.IoError { .. } => return 2 }
+        return 0
+    }
+    // One window per index: opening it again brings the first one to the front.
+    let id = "io.github.Anshul261.BloodSearch.n${std.enc.hex_str(std.crypto.sha256(engine.resolved(o.database)?))[..16]}"
+    let testing = o.self_test || !o.capture.is_empty()
+    let application = Gtk.application_new(c(id), if testing { 32 } else { 0 })
+    Gtk.set_application_name(b"Blood Search\0")
+    let queue = Gtk.queue_new()
+    listen(application, b"activate\0", ACTIVATE, queue)
+    if Gtk.register(application, 0, 0) == 0 { fail engine.Failure { message: "Cannot start the application." } }
+    if Gtk.is_remote(application) != 0 {
+        Gtk.activate(application)
+        let _ = Gtk.flush_bus(Gtk.bus(application), 0, 0)
+        return 0
+    }
+    load_style()?
+    let app = App { database: o.database.clone(), ui: build(application, queue), queue }
+    defer app.close()
+    for signal in [2i32, 15] { let _ = Gtk.on_unix_signal(signal, Gtk.quit_handler().raw(), queue) }
+    let _ = Gtk.timeout(30000, Gtk.check_handler().raw(), queue)
+    app.open_page()
+    app.ask_schedule()?
+    if testing { let _ = Gtk.timeout(if o.self_test { 10 } else { 200 }, Gtk.step_handler().raw(), queue) }
+    if !o.query.is_empty() { app.complete(o.query) }
+    run(mut app, o)?
+    0
+}
+
+/// Lets GTK work and acts on what it queued, until the window closes.
+priv fn run(mut app: App, o: Options) needs { Gtk, engine.Sqlite, engine.Posix, std.sys.Host } fails { engine.Failure } {
+    let check = Check { started: std.sys.Clock.now() }
+    while !app.closed {
+        let _ = Gtk.iterate(0, 1)
+        app.drain()
+        if o.self_test && !check.done {
+            check.step(mut app)?
+            if check.done { Gtk.close(app.ui.window) }
+        } else if !o.capture.is_empty() && !check.done && std.sys.Clock.now() - check.started > 200000000 {
+            check.done = app.capture(o.capture)?
+            if check.done { Gtk.close(app.ui.window) }
+        }
+    }
+}

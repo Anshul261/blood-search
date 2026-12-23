@@ -1,0 +1,71 @@
+/// Slash commands, and what a query asks for.
+namespace launcher
+
+/// `more` marks commands that take text after them; choosing one adds a space.
+struct Command { token: str, about: str, more: bool = false }
+
+priv const COMMAND_LIST: [Command; 15] = [
+    Command { token: "/name", about: "Search filenames only", more: true },
+    Command { token: "/path", about: "Search anywhere in a full path", more: true },
+    Command { token: "/live", about: "Search the filesystem directly with Blood bfd", more: true },
+    Command { token: "/refresh", about: "Refresh the filename index now" },
+    Command { token: "/folders", about: "Choose which folders to index" },
+    Command { token: "/auto", about: "Turn scheduled refresh on or off", more: true },
+    Command { token: "/label", about: "Find Office files with a sensitivity label ID", more: true },
+    Command { token: "/labeled", about: "Show Office files with any sensitivity label", more: true },
+    Command { token: "/protected", about: "Show encrypted Office files", more: true },
+    Command { token: "/hide", about: "Hide labeled and encrypted files from results", more: true },
+    Command { token: "/help", about: "Show all commands" },
+    Command { token: "/auto on", about: "Refresh every 5 minutes while logged in" },
+    Command { token: "/auto off", about: "Stop scheduled refresh" },
+    Command { token: "/hide on", about: "Leave labeled and encrypted Office files out of results" },
+    Command { token: "/hide off", about: "Show labeled and encrypted Office files in results" },
+]
+
+/// The commands `query` can become. Choices such as `/auto on` show once `/auto ` is typed.
+fn matching(query: str) -> Vec<Command> {
+    let choices = query.starts_with("/auto ") || query.starts_with("/hide ")
+    let prefix = query.trim_end()
+    let out: Vec<Command> = []
+    for command in COMMAND_LIST {
+        if command.token.contains(" ") == choices && command.token.starts_with(prefix) { out.push(command.clone()) }
+    }
+    out
+}
+
+/// What choosing `token` puts in the search field.
+fn completed(token: str) -> str {
+    for command in COMMAND_LIST { if command.token == token && command.more { return "${token} " } }
+    token.clone()
+}
+
+/// What the text in the search field means.
+struct Mode {
+    text: str = ""
+    label: str = ""
+    named: bool = false
+    live: bool = false
+    labeled: bool = false
+    protected_only: bool = false
+    menu: bool = false
+}
+
+fn Mode.filtered(m: Mode) -> bool { !m.label.is_empty() || m.labeled || m.protected_only }
+
+fn parse_mode(query: str) -> Mode {
+    // A second slash searches for text that starts with one.
+    if query.starts_with("//") { return Mode { text: query[1..].clone() } }
+    if !query.starts_with("/") { return Mode { text: query.clone() } }
+    let at = std.bytes.find_byte(query, 0, query.len(), ' ')
+    let text = if at < query.len() { query[at + 1..].clone() } else { "" }
+    match query[..at] {
+        "/labeled" => { return Mode { text, labeled: true } }
+        "/protected" => { return Mode { text, protected_only: true } }
+        "/label" => { if !text.is_empty() && !text.contains(" ") { return Mode { label: text } } }
+        "/name" => { if !text.is_empty() { return Mode { text, named: true } } }
+        "/path" => { if !text.is_empty() { return Mode { text } } }
+        "/live" => { if !text.is_empty() { return Mode { text, live: true } } }
+        _ => {}
+    }
+    Mode { menu: true }
+}

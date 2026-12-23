@@ -1,0 +1,537 @@
+/// The launcher's state and the loop that changes it.
+namespace launcher
+
+/// What a background program was started for.
+@derive(Copy, Eq)
+enum Task { Search, Schedule, Refresh, AutoOn, AutoOff, HideOn, HideOff }
+
+/// A background `blood-search`, and what it has written so far.
+linear struct Job {
+    task: Task
+    child: engine.Child
+    output: std.bytes.Bytes
+    watch: u32
+    started: u64
+}
+
+/// A line in the list: a file, or a command with its `token`.
+struct Row { path: Vec<u8>, token: str }
+
+linear struct App {
+    database: Vec<u8>
+    ui: Window
+    queue: u64
+    info: Option<engine.Info> = .None
+    /// Tells one version of the index file from the next.
+    signature: str = ""
+    rows: Vec<Row> = []
+    limit: u64 = 300
+    /// Typing pauses still being waited for; the search starts when the last one ends.
+    typed: u64 = 0
+    searching: Option<Job> = .None
+    /// Reads the refresh timer's state.
+    asking: Option<Job> = .None
+    /// The refresh or setting change in progress. Only one runs at a time.
+    changing: Option<Job> = .None
+    /// The last known state of the refresh timer, to tell a click from an update.
+    auto_on: bool = false
+    /// Programs told to stop that may not have ended yet.
+    stopped: Vec<i32> = []
+    closed: bool = false
+}
+
+priv const FILE_KEYS: str = "↑↓ Select    Enter Open    Shift+Enter Folder    Ctrl+Shift+C Copy"
+
+fn App.say(a: App, text: str) needs { Gtk } { set_text(a.ui.message, text) }
+
+fn App.input(a: App) -> str needs { Gtk } { engine.display(bytes_at(Gtk.entry_get(a.ui.entry))) }
+
+fn App.message(a: App) -> str needs { Gtk } { engine.display(bytes_at(Gtk.label_get(a.ui.message))) }
+
+fn App.busy(a: App) -> bool { a.changing is .Some(_) }
+
+priv fn App.update_buttons(a: App) needs { Gtk } {
+    let idle: i32 = if a.busy() { 0 } else { 1 }
+    let ready: i32 = if a.info is .None { 0 } else { idle }
+    Gtk.set_sensitive(a.ui.folders, idle)
+    Gtk.set_sensitive(a.ui.refresh, ready)
+    Gtk.set_sensitive(a.ui.auto, ready)
+}
+
+/// Puts `text` in the search field with the cursor after it.
+fn App.complete(a: App, text: str) needs { Gtk } {
+    Gtk.grab_focus(a.ui.entry)
+    Gtk.entry_set(a.ui.entry, c(text))
+    Gtk.set_cursor(a.ui.entry, -1)
+    Gtk.select_text(a.ui.entry, -1, -1)
+}
+
+priv fn App.clear(mut a: App) needs { Gtk } {
+    a.rows.clear()
+    Gtk.store_clear(a.ui.store)
+}
+
+priv fn App.add(mut a: App, title: [u8], detail: str, move row: Row) needs { Gtk } {
+    let markup: [u64; 3] = [0, 0, 0]
+    let _ = Gtk.value_init(mut markup, 64)
+    Gtk.value_set_string(mut markup, c("<span weight='500'>${escape(title)}</span>\n<span size='10240' alpha='80%'>${escape(detail)}</span>"))
+    let place: [u64; 4] = [0, 0, 0, 0]
+    Gtk.store_insert(a.ui.store, mut place, -1, [0i32], markup, 1)
+    Gtk.value_unset(mut markup)
+    a.rows.push(move row)
+}
+
+/// Selects the first row and makes the window as high as the list needs.
+priv fn App.show_rows(a: App) needs { Gtk } {
+    a.select(0)
+    let shown = std.num.min(a.rows.len(), 6u64)
+    Gtk.set_visible(a.ui.scroll, if shown > 0 { 1 } else { 0 })
+    Gtk.scrolled_min_height(a.ui.scroll, shown.to_i32() * 48)
+    let width: [i32; 1] = [0]
+    let height: [i32; 1] = [0]
+    Gtk.window_size(a.ui.window, mut width, mut height)
+    Gtk.resize(a.ui.window, width[0], 1)
+}
+
+priv fn App.select(a: App, at: i64) needs { Gtk } {
+    if a.rows.is_empty() { return }
+    let last = a.rows.len().to_i64() - 1
+    let i = if at < 0 { 0 } else if at > last { last } else { at }
+    let path = Gtk.path_at([i.to_i32()], 1)
+    Gtk.select_path(Gtk.tree_selection(a.ui.tree), path)
+    Gtk.tree_scroll_to(a.ui.tree, path, 0, 0, 0.0, 0.0)
+    Gtk.path_free(path)
+}
+
+/// The number of the selected row, or -1.
+priv fn App.selection(a: App) -> i64 needs { Gtk } {
+    let place: [u64; 4] = [0, 0, 0, 0]
+    if Gtk.selected(Gtk.tree_selection(a.ui.tree), 0, mut place) == 0 { return -1 }
+    let path = Gtk.path_of(a.ui.store, mut place)
+    let at: [i32; 1] = [0]
+    let _ = Gtk.copy_ints(mut at, Gtk.path_indices(path), 4)
+    Gtk.path_free(path)
+    at[0].to_i64()
+}
+
+fn App.selected(a: App) -> Row needs { Gtk } {
+    let at = a.selection()
+    if at < 0 || at >= a.rows.len().to_i64() { return Row { path: [], token: "" } }
+    a.rows[at.to_u64()].clone()
+}
+
+priv fn index_signature(database: [u8]) -> str needs { std.sys.Fs } {
+    try {
+        let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_bytes(database))?
+        "${stat.inode}:${stat.modified.ns}"
+    } catch { std.sys.IoError { .. } => "" }
+}
+
+/// Reads what the index says about itself and shows it.
+fn App.load_info(mut a: App) needs { Gtk, engine.Sqlite, std.sys.Fs } {
+    a.signature = index_signature(a.database)
+    let loaded = try engine.read_info(a.database, false)
+    match move loaded {
+        .Ok(info) => {
+            let roots = ""
+            for root in info.roots {
+                if !roots.is_empty() { roots.push(" · ") }
+                roots.push(engine.display(root))
+            }
+            set_text(a.ui.scope, roots)
+            Gtk.set_tooltip(a.ui.scope, c(roots))
+            let size = if info.bytes < 1048576 { "${engine.decimal(info.bytes, 1024, 1)} KiB" } else { "${engine.decimal(info.bytes, 1048576, 1)} MiB" }
+            let text = "${engine.grouped(info.files)} indexed files · ${size} · Native"
+            let checked = if info.checked_at.is_empty() { info.built_at.clone() } else { info.checked_at.clone() }
+            let warning = if info.warnings { "\nScan reported unreadable entries." } else { "" }
+            let detail = "${text}\nChecked ${checked}${warning}"
+            set_text(a.ui.summary, text)
+            set_text(a.ui.details, detail)
+            Gtk.set_tooltip(a.ui.summary, c(detail))
+            a.info = .Some(move info)
+            if a.input().is_empty() { a.say("Type to find a file. Use / for commands.") }
+        }
+        .Err(error) => {
+            a.info = .None
+            a.say(if a.signature.is_empty() { "Choose folders with /folders to create an index." } else { "${error.message} Use /folders to rebuild." })
+        }
+    }
+    a.update_buttons()
+}
+
+priv fn App.show_commands(mut a: App, query: str) needs { Gtk, engine.Sqlite, std.sys.Fs } {
+    if query == "/label " { a.show_labels() } else {
+        for command in matching(query) {
+            a.add(command.token, command.about, Row { path: [], token: command.token.clone() })
+        }
+        a.say(if a.rows.is_empty() { "Unknown command. Type / for help, or // to search a path starting with /." } else { "Commands · ${a.rows.len()} available" })
+        set_text(a.ui.keys, "↑↓ Select    Tab Complete    Enter Run    Esc Close")
+    }
+    Gtk.set_data(a.ui.window, b"completes\0", a.rows.len())
+    a.show_rows()
+}
+
+priv fn App.show_labels(mut a: App) needs { Gtk, engine.Sqlite, std.sys.Fs } {
+    let found = engine.label_summary(a.database) catch { engine.Failure { .. } => engine.LabelSummary {} }
+    for label in found.labels {
+        let token = "/label ${label.id[..8]}"
+        let files = if label.files == 1 { "file" } else { "files" }
+        a.add(token, "${engine.grouped(label.files)} ${files} · ${label.id}", Row { path: [], token: token.clone() })
+    }
+    let office = engine.grouped(found.office)
+    a.say(if !found.available {
+        "No label data yet. Refresh the index with /refresh."
+    } else if a.rows.is_empty() {
+        "No labeled files in ${office} indexed Office files."
+    } else {
+        "Labels · ${a.rows.len()} found in ${office} Office files"
+    })
+    set_text(a.ui.keys, "↑↓ Select    Enter Show files    Esc Close")
+}
+
+/// What the window shows before anything is typed.
+fn App.open_page(mut a: App) needs { Gtk, engine.Sqlite, std.sys.Fs } {
+    a.load_info()
+    set_text(a.ui.keys, FILE_KEYS)
+    a.show_rows()
+}
+
+/// The text in the search field changed: shows commands, or searches after a short pause.
+priv fn App.changed(mut a: App) needs { Gtk, engine.Sqlite, engine.Posix, std.sys.Host } {
+    a.limit = 300
+    a.stop_search()
+    a.clear()
+    Gtk.set_visible(a.ui.more, 0)
+    let query = a.input()
+    if parse_mode(query).menu {
+        a.show_commands(query)
+        return
+    }
+    Gtk.set_data(a.ui.window, b"completes\0", 0)
+    set_text(a.ui.keys, FILE_KEYS)
+    a.typed += 1
+    let _ = Gtk.timeout(35, Gtk.typed_handler().raw(), a.queue)
+}
+
+priv fn App.search(mut a: App) needs { Gtk, engine.Posix, std.sys.Host } fails { engine.Failure } {
+    a.stop_search()
+    let mode = parse_mode(a.input())
+    if mode.menu { return }
+    let .Some(info) = a.info else {
+        a.clear()
+        a.say(if a.busy() { "Refreshing the index..." } else { "Choose folders with /folders to create an index." })
+        a.show_rows()
+        return
+    }
+    if mode.text.is_empty() && !mode.filtered() {
+        a.clear()
+        a.say(if a.busy() { "Refreshing the index..." } else { "Type to search." })
+        a.show_rows()
+        return
+    }
+    let argv = engine.words([if mode.live { "live" } else { "find" }, "-0", "--limit", "${a.limit + 1}"])
+    if mode.named { argv.push(std.bytes.of_str("--name")) }
+    if mode.labeled { argv.push(std.bytes.of_str("--labeled")) }
+    if mode.protected_only { argv.push(std.bytes.of_str("--protected")) }
+    if !mode.label.is_empty() { argv.append_move(engine.words(["--label", mode.label.clone()])) }
+    if mode.live {
+        if info.follow { argv.push(std.bytes.of_str("--follow")) }
+        for pattern in info.exclude {
+            argv.push(std.bytes.of_str("--exclude"))
+            argv.push(pattern.clone())
+        }
+    }
+    argv.push(std.bytes.of_str("--"))
+    if !mode.text.is_empty() { argv.push(std.bytes.of_str(mode.text)) }
+    if mode.live { argv.append_cloned(info.roots) }
+    a.say("Searching...")
+    let job = a.start(.Search, engine.sibling("blood-search")?, argv)?
+    hold(mut a.searching, mut a.stopped, move job)
+}
+
+/// Starts `program` on this index in the background.
+priv fn App.start(a: App, task: Task, program: [u8], arguments: Vec<Vec<u8>>) -> Job needs { Gtk, engine.Posix, std.sys.Env, std.sys.Clock } fails { engine.Failure } {
+    let started = std.sys.Clock.now()
+    let argv: Vec<Vec<u8>> = [program.to_vec(), std.bytes.of_str("--db"), a.database.clone()]
+    argv.append_cloned(arguments)
+    let child = engine.Child.start(argv, 0)?
+    // Input or end of file.
+    let watch = Gtk.watch_fd(child.output_fd(), 17, Gtk.output_handler().raw(), a.queue)
+    Job { task, child, output: std.bytes.Bytes.new(), watch, started }
+}
+
+priv fn stop(mut stopped: Vec<i32>, move job: Option<Job>) needs { Gtk, engine.Posix } {
+    if move job is .Some(running) {
+        let Job { child, watch, .. } = move running
+        let _ = Gtk.remove_source(watch)
+        stopped.push(engine.Child.stop(move child))
+    }
+}
+
+/// Puts `job` in `slot` and stops the one that was there.
+priv fn hold(mut slot: Option<Job>, mut stopped: Vec<i32>, move job: Job) needs { Gtk, engine.Posix } {
+    stop(mut stopped, std.mem.replace(mut slot, .Some(move job)))
+}
+
+priv fn App.stop_search(mut a: App) needs { Gtk, engine.Posix } { stop(mut a.stopped, a.searching.take()) }
+
+/// Reads what a background program wrote to `fd`, and acts on it once the program has ended.
+priv fn App.read_output(mut a: App, fd: i32) needs { Gtk, engine.Sqlite, engine.Posix, std.sys.Host } fails { engine.Failure } {
+    let ended = if reads(mut a.searching, mut a.stopped, fd) { a.searching.take() } else if reads(mut a.changing, mut a.stopped, fd) { a.changing.take() } else if reads(mut a.asking, mut a.stopped, fd) { a.asking.take() } else { Option<Job>.None }
+    let .Some(job) = move ended else { return }
+    let Job { task, child, output, watch, started } = move job
+    defer engine.Child.close(move child)
+    let _ = Gtk.remove_source(watch)
+    let code = child.wait()?
+    // `find` and `live` end with 1 when nothing matches.
+    let problem = ""
+    if code != 0 && !(task == .Search && code == 1) {
+        problem = engine.display(child.error_text()).trim().clone()
+        if problem.starts_with("blood-search: ") { problem = problem[14..].clone() }
+        if problem.is_empty() { problem = "blood-search ended with ${code}." }
+    }
+    match task {
+        .Search => a.show_results(output, problem, std.sys.Clock.now() - started)
+        .Schedule => a.show_schedule(engine.display(output), problem)
+        .Refresh => {
+            a.load_info()
+            if problem.is_empty() {
+                a.say(engine.display(output).trim())
+                a.changed()
+            } else {
+                a.say("Refresh failed: ${problem}")
+            }
+        }
+        .AutoOn => a.auto_changed(true, problem)?
+        .AutoOff => a.auto_changed(false, problem)?
+        .HideOn => a.hide_changed(true, problem)
+        .HideOff => a.hide_changed(false, problem)
+    }
+}
+
+/// Takes in output when `fd` belongs to `slot`; `true` when that program closed its output.
+priv fn reads(mut slot: Option<Job>, mut stopped: Vec<i32>, fd: i32) -> bool needs { Gtk, engine.Posix, std.sys.Clock } {
+    let .Some(job) = slot.take() else { return false }
+    let mine = job.child.output_fd() == fd
+    let more = if mine { job.child.read(mut job.output) catch { engine.Failure { .. } => false } } else { true }
+    hold(mut slot, mut stopped, move job)
+    !more
+}
+
+priv fn App.show_results(mut a: App, output: [u8], problem: str, elapsed: u64) needs { Gtk, engine.Sqlite, std.sys.Fs } {
+    a.clear()
+    if !problem.is_empty() {
+        a.say("Search failed: ${problem}")
+        a.show_rows()
+        return
+    }
+    let paths: Vec<Vec<u8>> = []
+    let from: u64 = 0
+    while from < output.len {
+        let end = std.bytes.find_byte(output, from, output.len, 0)
+        paths.push(output[from..end].to_vec())
+        from = end + 1
+    }
+    let truncated = paths.len() > a.limit
+    if truncated { paths.truncate(a.limit) }
+    let mode = parse_mode(a.input())
+    let notes = engine.office_notes(a.database, paths) catch { engine.Failure { .. } => [] }
+    for i in 0u64..paths.len() {
+        let folder = engine.display(engine.parent(paths[i]))
+        let note = if i < notes.len() { notes[i].clone() } else { "" }
+        a.add(engine.file_name(paths[i]), if note.is_empty() { folder } else { "${note} · ${folder}" }, Row { path: paths[i].clone(), token: "" })
+    }
+    let count = "${if truncated { "Showing " } else { "" }}${engine.grouped(paths.len())} matches"
+    let hides = if a.info is .Some(info) { info.hide_restricted } else { false }
+    let source = if mode.live { " · Blood bfd live" } else if hides && !mode.filtered() { " · labeled files hidden" } else { "" }
+    a.say("${count} · ${engine.decimal(elapsed, 1000000, 1)} ms${source}")
+    Gtk.set_visible(a.ui.more, if truncated { 1 } else { 0 })
+    a.show_rows()
+}
+
+/// Asks a second copy of this program about the refresh timer, since systemd can be slow.
+fn App.ask_schedule(mut a: App) needs { Gtk, engine.Posix, std.sys.Host } fails { engine.Failure } {
+    let job = a.start(.Schedule, engine.executable()?, engine.words(["--schedule"]))?
+    hold(mut a.asking, mut a.stopped, move job)
+}
+
+priv fn App.set_auto(mut a: App, on: bool) needs { Gtk } {
+    a.auto_on = on
+    Gtk.set_checked(a.ui.auto, if on { 1 } else { 0 })
+}
+
+priv fn App.show_schedule(mut a: App, answer: str, problem: str) needs { Gtk } {
+    a.set_auto(answer.trim() == "on")
+    if !problem.is_empty() { Gtk.set_tooltip(a.ui.auto, c(problem)) } else if answer.trim() == "unavailable" { Gtk.set_tooltip(a.ui.auto, b"Requires a running systemd user session.\0") }
+}
+
+/// Starts a refresh or a setting change, unless one is running.
+priv fn App.change(mut a: App, task: Task, arguments: Vec<Vec<u8>>) needs { Gtk, engine.Posix, std.sys.Host } fails { engine.Failure } {
+    if a.busy() { return }
+    let job = a.start(task, engine.sibling("blood-search")?, arguments)?
+    hold(mut a.changing, mut a.stopped, move job)
+    a.update_buttons()
+}
+
+priv fn App.change_auto(mut a: App, on: bool) needs { Gtk, engine.Posix, std.sys.Host } fails { engine.Failure } {
+    if a.busy() || a.info is .None { return }
+    stop(mut a.stopped, a.asking.take())
+    a.change(if on { .AutoOn } else { .AutoOff }, engine.words(["auto-refresh", if on { "enable" } else { "disable" }]))?
+}
+
+priv fn App.auto_changed(mut a: App, on: bool, problem: str) needs { Gtk, engine.Posix, std.sys.Host } fails { engine.Failure } {
+    a.update_buttons()
+    if !problem.is_empty() {
+        a.say("Could not change auto-refresh: ${problem}")
+        a.ask_schedule()?
+        return
+    }
+    a.set_auto(on)
+    a.say(if on { "Auto-refresh runs every 5 minutes while you are logged in." } else { "Auto-refresh disabled." })
+}
+
+priv fn App.hide_changed(mut a: App, on: bool, problem: str) needs { Gtk, engine.Sqlite, engine.Posix, std.sys.Host } {
+    a.update_buttons()
+    if !problem.is_empty() {
+        a.say("Could not change the setting: ${problem}")
+        return
+    }
+    a.load_info()
+    a.complete("")
+    a.drain()
+    // Keep the message below: an empty field has nothing to search for.
+    a.typed = 0
+    a.say(if on { "Labeled and encrypted Office files are hidden. Use /labeled or /protected to find them." } else { "Labeled and encrypted Office files are shown in results." })
+}
+
+fn App.refresh(mut a: App, roots: Vec<Vec<u8>>) needs { Gtk, engine.Posix, std.sys.Host } fails { engine.Failure } {
+    let arguments = engine.words(["index", "--threads", "2", "--"])
+    arguments.append_cloned(roots)
+    if a.busy() { return }
+    a.change(.Refresh, arguments)?
+    a.say("Refreshing the filename index. You can keep searching.")
+}
+
+priv fn App.choose_folders(mut a: App) needs { Gtk, engine.Posix, std.sys.Host } fails { engine.Failure } {
+    if a.busy() {
+        a.say("Wait for the current operation to finish.")
+        return
+    }
+    Gtk.popover_close(a.ui.popover)
+    let chooser = Gtk.chooser_new(b"Choose folders to search\0", a.ui.window, 2, b"Index folders\0", b"Cancel\0")
+    defer Gtk.unref(chooser)
+    Gtk.chooser_many(chooser, 1)
+    Gtk.chooser_hidden(chooser, 1)
+    let _ = Gtk.chooser_folder(chooser, c(engine.home()?))
+    // GTK_RESPONSE_ACCEPT
+    if Gtk.chooser_run(chooser) != -3 { return }
+    let list = Gtk.chooser_paths(chooser)
+    defer Gtk.list_free(list)
+    let roots: Vec<Vec<u8>> = []
+    for i in 0u32..Gtk.list_length(list) { roots.push(take_bytes(Gtk.list_item(list, i))) }
+    if roots.is_empty() { return }
+    a.complete("")
+    a.refresh(roots)?
+}
+
+priv fn App.open_selected(a: App, folder: bool) needs { Gtk } {
+    let row = a.selected()
+    if row.path.is_empty() { return }
+    let file = Gtk.file_at(c(if folder { engine.parent(row.path) } else { row.path.clone() }))
+    let uri = Gtk.file_uri(file)
+    let error: [u64; 1] = [0]
+    if Gtk.open_uri(uri, 0, mut error) == 0 { a.say("Could not open file: ${take_error(error[0])}") } else { Gtk.close(a.ui.window) }
+    Gtk.free(uri)
+    Gtk.unref(file)
+}
+
+/// GDK_SELECTION_CLIPBOARD
+fn clipboard() -> u64 needs { Gtk } { Gtk.clipboard(69) }
+
+fn App.copy_path(a: App) needs { Gtk } {
+    let row = a.selected()
+    if row.path.is_empty() { return }
+    Gtk.clipboard_set(clipboard(), c(engine.display(row.path)), -1)
+    a.say("Path copied.")
+}
+
+/// Opens the selected file or runs the selected command.
+fn App.activate(mut a: App) needs { Gtk, engine.Posix, std.sys.Host } fails { engine.Failure } {
+    let token = a.selected().token
+    let whole = completed(token)
+    if token.is_empty() { a.open_selected(false) } else if whole != token || token.starts_with("/label ") { a.complete(whole) } else if token == "/help" { a.complete("/") } else if token == "/folders" { a.choose_folders()? } else if a.info is .None { a.say("Choose folders with /folders first.") } else if token == "/refresh" { a.refresh([])? } else if token == "/auto on" { a.change_auto(true)? } else if token == "/auto off" { a.change_auto(false)? } else { a.change(if token == "/hide on" { .HideOn } else { .HideOff }, engine.words(["hide-labeled", token[6..].clone()]))? }
+}
+
+fn App.key(mut a: App, key: u32, held: u32) needs { Gtk, engine.Posix, std.sys.Host } fails { engine.Failure } {
+    if key == KEY_ESCAPE {
+        if Gtk.is_visible(a.ui.popover) != 0 {
+            Gtk.popover_close(a.ui.popover)
+            Gtk.grab_focus(a.ui.entry)
+        } else {
+            Gtk.close(a.ui.window)
+        }
+    } else if key == KEY_UP {
+        a.select(a.selection() - 1)
+    } else if key == KEY_DOWN {
+        a.select(a.selection() + 1)
+    } else if key == KEY_RETURN || key == KEY_ENTER {
+        if held & SHIFT != 0 { a.open_selected(true) } else { a.activate()? }
+    } else if key == KEY_TAB {
+        let token = a.selected().token
+        if !token.is_empty() { a.complete(completed(token)) }
+    } else if is_letter(key, 'l') {
+        Gtk.grab_focus(a.ui.entry)
+    } else {
+        a.copy_path()
+    }
+}
+
+/// Acts on everything GTK has queued.
+fn App.drain(mut a: App) needs { Gtk, engine.Sqlite, engine.Posix, std.sys.Host } {
+    loop {
+        let event = Gtk.queue_pop(a.queue)
+        if event == 0 { break }
+        a.handle(event) catch { engine.Failure { message } => a.say(message) }
+    }
+    let left: Vec<i32> = []
+    for pid in a.stopped { if !engine.reap(pid) { left.push(pid) } }
+    a.stopped = move left
+}
+
+priv fn App.handle(mut a: App, event: u64) needs { Gtk, engine.Sqlite, engine.Posix, std.sys.Host } fails { engine.Failure } {
+    let kind = event & 0xff
+    if kind == ACTIVATE { Gtk.present(a.ui.window) } else if kind == CHANGED { a.changed() } else if kind == COMMANDS { a.complete("/") } else if kind == SETTINGS {
+        a.ask_schedule()?
+        Gtk.popover_open(a.ui.popover)
+    } else if kind == ESC { Gtk.close(a.ui.window) } else if kind == FOLDERS { a.choose_folders()? } else if kind == REFRESH { a.refresh([])? } else if kind == AUTO {
+        let on = Gtk.is_checked(a.ui.auto) != 0
+        if on != a.auto_on { a.change_auto(on)? }
+    } else if kind == MORE {
+        a.limit += 300
+        a.search()?
+    } else if kind == ROW { a.activate()? } else if kind == KEY { a.key(((event >> 8) & 0xffffffff).to_u32(), (event >> 40).to_u32())? } else if kind == OUTPUT { a.read_output((event >> 8).to_i32())? } else if kind == TYPED {
+        if a.typed > 0 {
+            a.typed -= 1
+            if a.typed == 0 { a.search()? }
+        }
+    } else if kind == CHECK {
+        if index_signature(a.database) != a.signature {
+            a.load_info()
+            a.changed()
+        }
+    } else if kind == CLOSED { a.closed = true }
+}
+
+/// Frees everything. A setting change is allowed to finish; the rest is stopped.
+fn App.close(move a: App) needs { Gtk, engine.Posix, std.sys.Clock } {
+    let App { searching, asking, changing, stopped, .. } = move a
+    stop(mut stopped, move searching)
+    stop(mut stopped, move asking)
+    if move changing is .Some(job) {
+        let Job { task, child, .. } = move job
+        if task == .Refresh { let _ = engine.Child.stop(move child) } else {
+            let _ = try child.wait()
+            engine.Child.close(move child)
+        }
+    }
+}

@@ -1,0 +1,159 @@
+/// Builds the window.
+namespace launcher
+
+/// The widgets the launcher changes after building them.
+@derive(Copy)
+struct Window {
+    window: u64
+    entry: u64
+    message: u64
+    store: u64
+    tree: u64
+    scroll: u64
+    keys: u64
+    summary: u64
+    more: u64
+    popover: u64
+    scope: u64
+    details: u64
+    folders: u64
+    refresh: u64
+    auto: u64
+}
+
+priv const VERTICAL: i32 = 1
+/// Room for long text: cut in the middle or at the end.
+priv const MIDDLE: i32 = 2
+priv const END: i32 = 3
+
+fn set_text(label: u64, text: str) needs { Gtk } { Gtk.label_text(label, c(text)) }
+
+priv fn label(text: [u8], class: [u8]) -> u64 needs { Gtk } {
+    let widget = Gtk.label_new(text)
+    Gtk.label_align(widget, 0.0)
+    Gtk.add_class(Gtk.style_of(widget), class)
+    widget
+}
+
+priv fn pack(box: u64, child: u64, expand: bool) needs { Gtk } {
+    let on: i32 = if expand { 1 } else { 0 }
+    Gtk.box_pack(box, child, on, on, 0)
+}
+
+priv fn button(box: u64, text: [u8], event: u64, queue: u64) -> u64 needs { Gtk } {
+    let widget = Gtk.button_new(text)
+    listen(widget, b"clicked\0", event, queue)
+    pack(box, widget, false)
+    widget
+}
+
+fn build(app: u64, queue: u64) -> Window needs { Gtk } {
+    let window = Gtk.application_window(app)
+    Gtk.set_title(window, b"Blood Search\0")
+    Gtk.set_default_size(window, 740, 560)
+    Gtk.size_request(window, 480, 0)
+    Gtk.set_position(window, 1)
+    Gtk.set_decorated(window, 0)
+    Gtk.set_type_hint(window, 1)
+    Gtk.set_keep_above(window, 1)
+    Gtk.set_icon_name(window, b"system-search\0")
+    Gtk.add_class(Gtk.style_of(window), b"launcher\0")
+    let _ = Gtk.connect(window, b"delete-event\0", Gtk.closed_handler().raw(), queue, 0, 0)
+    let _ = Gtk.connect(window, b"key-press-event\0", Gtk.key_handler().raw(), queue, 0, 0)
+    let body = Gtk.box_new(VERTICAL, 12)
+    Gtk.border_width(body, 20)
+    Gtk.container_add(window, body)
+
+    let header = Gtk.box_new(0, 8)
+    pack(header, label(b"Blood Search\0", b"title\0"), true)
+    let _ = button(header, b"Commands  /\0", COMMANDS, queue)
+    let settings_button = button(header, b"Settings\0", SETTINGS, queue)
+    let _ = button(header, b"Esc\0", ESC, queue)
+    pack(body, header, false)
+
+    let popover = Gtk.popover_new(settings_button)
+    let settings = Gtk.box_new(VERTICAL, 12)
+    Gtk.border_width(settings, 16)
+    Gtk.container_add(popover, settings)
+    pack(settings, label(b"Search settings\0", b"field-label\0"), false)
+    let scope = label(b"Choose folders to create your first index.\0", b"secondary\0")
+    Gtk.label_width(scope, 48)
+    Gtk.label_ellipsize(scope, MIDDLE)
+    pack(settings, scope, false)
+    let folders = button(settings, b"Choose folders\0", FOLDERS, queue)
+    let refresh = button(settings, b"Refresh now\0", REFRESH, queue)
+    let auto = Gtk.check_new(b"Auto-refresh every 5 minutes\0")
+    listen(auto, b"toggled\0", AUTO, queue)
+    pack(settings, auto, false)
+    let details = label(b"No index yet.\0", b"secondary\0")
+    Gtk.label_wrap(details, 1)
+    Gtk.label_width(details, 48)
+    pack(settings, details, false)
+    Gtk.show_all(settings)
+
+    let entry = Gtk.search_entry()
+    Gtk.entry_hint(entry, b"Search files or type /\0")
+    Gtk.add_class(Gtk.style_of(entry), b"launcher-search\0")
+    Gtk.accessible_name(Gtk.accessible(entry), b"Search files or slash commands\0")
+    listen(entry, b"changed\0", CHANGED, queue)
+    pack(body, entry, false)
+    let message = label(b"Choose folders with /folders to get started.\0", b"secondary\0")
+    Gtk.label_wrap(message, 1)
+    pack(body, message, false)
+
+    // One column of markup, G_TYPE_STRING.
+    let store = Gtk.store_new(1, [64u64])
+    let tree = Gtk.tree_new(store)
+    Gtk.tree_search(tree, 0)
+    Gtk.tree_headers(tree, 0)
+    Gtk.accessible_name(Gtk.accessible(tree), b"Search results and commands\0")
+    let _ = Gtk.connect(tree, b"row-activated\0", Gtk.row_handler().raw(), queue, 0, 0)
+    let cell = Gtk.text_cell()
+    Gtk.cell_padding(cell, 12, 4)
+    let ellipsize: [u64; 3] = [0, 0, 0]
+    let _ = Gtk.value_init(mut ellipsize, Gtk.ellipsize_type())
+    Gtk.value_set_enum(mut ellipsize, MIDDLE)
+    Gtk.set_property(cell, b"ellipsize\0", ellipsize)
+    let column = Gtk.column_new()
+    Gtk.column_pack(column, cell, 1)
+    Gtk.column_attribute(column, cell, b"markup\0", 0)
+    Gtk.column_expand(column, 1)
+    Gtk.column_sizing(column, 2)
+    let _ = Gtk.tree_append(tree, column)
+    let scroll = Gtk.scrolled_new(0, 0)
+    Gtk.scrolled_policy(scroll, 2, 1)
+    Gtk.container_add(scroll, tree)
+    pack(body, scroll, true)
+
+    let keys = label(b"\0", b"secondary\0")
+    Gtk.label_wrap(keys, 1)
+    pack(body, keys, false)
+    let footer = Gtk.box_new(0, 8)
+    let summary = label(b"Local files \xc2\xb7 No index yet\0", b"secondary\0")
+    Gtk.label_ellipsize(summary, END)
+    pack(footer, summary, true)
+    let more = button(footer, b"Load more\0", MORE, queue)
+    Gtk.no_show_all(more, 1)
+    pack(body, footer, false)
+
+    // What the key handler asks about.
+    Gtk.set_data(window, b"popover\0", popover)
+    Gtk.set_data(window, b"entry\0", entry)
+    Gtk.set_data(window, b"tree\0", tree)
+    Gtk.show_all(window)
+    Gtk.grab_focus(entry)
+    Window { window, entry, message, store, tree, scroll, keys, summary, more, popover, scope, details, folders, refresh, auto }
+}
+
+/// Loads the font and the style sheet from the `assets` folder.
+fn load_style() needs { Gtk, engine.Posix, std.sys.Fs } fails { engine.Failure } {
+    let here = engine.parent(engine.executable()?)
+    let assets = engine.join(here, "assets")
+    if !engine.is_file(engine.join(assets, "desktop.css")) { assets = engine.join(engine.parent(engine.parent(here)), "assets") }
+    let _ = Gtk.add_font(0, c(engine.join(assets, "Geist.ttf")))
+    let css = Gtk.css_new()
+    let error: [u64; 1] = [0]
+    if Gtk.css_load(css, c(engine.join(assets, "desktop.css")), mut error) == 0 { fail engine.Failure { message: take_error(error[0]) } }
+    Gtk.use_css(Gtk.screen(), css, 600)
+    Gtk.unref(css)
+}

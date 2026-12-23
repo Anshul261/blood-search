@@ -6,7 +6,7 @@ Package {
     ffi: Ffi {
         symbols: [
             "sqlite3_*", "engine_*", "memcpy", "sigprocmask", "sigpending", "umask", "pipe2", "poll",
-            "read", "pread", "close", "waitpid", "kill", "memfd_create", "mkstemps", "realpath",
+            "read", "pread", "close", "waitpid", "usleep", "kill", "memfd_create", "mkstemps", "realpath",
             "getcwd", "readlink", "access", "execv", "posix_spawnp", "posix_spawn_file_actions_*",
             "posix_spawnattr_*",
         ]

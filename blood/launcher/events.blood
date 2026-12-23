@@ -1,0 +1,104 @@
+/// GTK calls these functions. They put a small event on a queue and leave the work to the loop in
+/// app.blood, so only one place changes the launcher's state.
+namespace launcher
+
+/// The low byte of an event says what happened; the rest carries a key or a file descriptor.
+pub const ACTIVATE: u64 = 1
+pub const CHANGED: u64 = 2
+pub const COMMANDS: u64 = 3
+pub const SETTINGS: u64 = 4
+pub const ESC: u64 = 5
+pub const FOLDERS: u64 = 6
+pub const REFRESH: u64 = 7
+pub const AUTO: u64 = 8
+pub const MORE: u64 = 9
+pub const ROW: u64 = 10
+pub const KEY: u64 = 11
+pub const CLOSED: u64 = 12
+pub const OUTPUT: u64 = 13
+pub const TYPED: u64 = 14
+pub const CHECK: u64 = 15
+pub const STEP: u64 = 16
+
+pub const KEY_ESCAPE: u32 = 0xff1b
+pub const KEY_RETURN: u32 = 0xff0d
+pub const KEY_ENTER: u32 = 0xff8d
+pub const KEY_TAB: u32 = 0xff09
+pub const KEY_UP: u32 = 0xff52
+pub const KEY_DOWN: u32 = 0xff54
+pub const SHIFT: u32 = 1
+pub const CONTROL: u32 = 4
+
+/// Makes `signal` on `object` queue `event`.
+pub fn listen(object: u64, signal: [u8], event: u64, queue: u64) needs { Gtk } {
+    Gtk.set_data(object, b"event\0", event)
+    let _ = Gtk.connect(object, signal, Gtk.signal_handler().raw(), queue, 0, 0)
+}
+
+@c_fn("launcher_signal")
+pub fn on_signal(object: u64, queue: u64) needs { Gtk } { Gtk.queue_push(queue, Gtk.get_data(object, b"event\0")) }
+
+@c_fn("launcher_row")
+pub fn on_row(_tree: u64, _path: u64, _column: u64, queue: u64) needs { Gtk } { Gtk.queue_push(queue, ROW) }
+
+@c_fn("launcher_closed")
+pub fn on_closed(_window: u64, _event: u64, queue: u64) -> i32 needs { Gtk } {
+    Gtk.queue_push(queue, CLOSED)
+    0
+}
+
+@c_fn("launcher_output")
+pub fn on_output(fd: i32, _condition: i32, queue: u64) -> i32 needs { Gtk } {
+    Gtk.queue_push(queue, OUTPUT | (fd.to_u64() << 8))
+    1
+}
+
+@c_fn("launcher_typed")
+pub fn on_typed(queue: u64) -> i32 needs { Gtk } {
+    Gtk.queue_push(queue, TYPED)
+    0
+}
+
+@c_fn("launcher_check")
+pub fn on_check(queue: u64) -> i32 needs { Gtk } {
+    Gtk.queue_push(queue, CHECK)
+    1
+}
+
+@c_fn("launcher_step")
+pub fn on_step(queue: u64) -> i32 needs { Gtk } {
+    Gtk.queue_push(queue, STEP)
+    1
+}
+
+@c_fn("launcher_quit")
+pub fn on_quit(queue: u64) -> i32 needs { Gtk } {
+    Gtk.queue_push(queue, ESC)
+    1
+}
+
+/// Takes the keys the launcher acts on; GTK handles the rest.
+@c_fn("launcher_key")
+pub fn on_key(window: u64, event: u64, queue: u64) -> i32 needs { Gtk } {
+    let keys: [u32; 1] = [0]
+    let states: [u32; 1] = [0]
+    let _ = Gtk.event_key(event, mut keys)
+    let _ = Gtk.event_state(event, mut states)
+    let key = keys[0]
+    let held = states[0] & (SHIFT | CONTROL)
+    if !wants_key(window, key, held) { return 0 }
+    Gtk.queue_push(queue, KEY | (key.to_u64() << 8) | (held.to_u64() << 40))
+    1
+}
+
+pub fn is_letter(key: u32, letter: u8) -> bool { key | 32 == letter.to_u32() }
+
+priv fn wants_key(window: u64, key: u32, held: u32) -> bool needs { Gtk } {
+    if key == KEY_ESCAPE { return true }
+    if Gtk.is_visible(Gtk.get_data(window, b"popover\0")) != 0 { return false }
+    if held & CONTROL != 0 && (is_letter(key, 'l') || (held & SHIFT != 0 && is_letter(key, 'c'))) { return true }
+    let focus = Gtk.focus_of(window)
+    if focus != Gtk.get_data(window, b"entry\0") && focus != Gtk.get_data(window, b"tree\0") { return false }
+    if key == KEY_TAB { return Gtk.get_data(window, b"completes\0") != 0 }
+    key == KEY_UP || key == KEY_DOWN || key == KEY_RETURN || key == KEY_ENTER
+}
